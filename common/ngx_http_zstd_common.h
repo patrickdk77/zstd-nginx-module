@@ -314,7 +314,7 @@ ngx_http_zstd_accepted(ngx_http_request_t *r)
 
     ngx_http_zstd_parse_ae(r, &ae);
 
-    if (ae.zstd == 0) {
+    if (ae.zstd == 0 || ae.br > ae.zstd || ae.gzip > ae.zstd) {
         return NGX_DECLINED;
     }
 

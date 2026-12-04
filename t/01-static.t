@@ -18,7 +18,7 @@ our $zst_etag = sprintf('"%x-%x"', $mtime, $zst_len);
 no_long_string();
 log_level 'debug';
 repeat_each(3);
-plan tests => repeat_each() * 53;
+plan tests => repeat_each() * 57;
 run_tests();
 
 
@@ -314,3 +314,33 @@ GET /plain.txt
 Accept-Encoding: gzip, zstd
 --- response_headers
 Content-Encoding: gzip
+
+
+
+=== TEST 16: zstd_static on, br with a higher q
+--- config
+    location /test {
+        zstd_static on;
+        root ../../t/suite;
+    }
+--- request
+GET /test
+--- more_headers
+Accept-Encoding: zstd;q=0.5, br
+--- response_headers
+!Content-Encoding
+
+
+
+=== TEST 17: zstd_static on, zstd with a higher q
+--- config
+    location /test {
+        zstd_static on;
+        root ../../t/suite;
+    }
+--- request
+GET /test
+--- more_headers
+Accept-Encoding: zstd, gzip;q=0.5
+--- response_headers
+Content-Encoding: zstd

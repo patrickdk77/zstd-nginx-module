@@ -26,7 +26,7 @@ END
 no_long_string();
 log_level 'debug';
 repeat_each(3);
-plan tests => repeat_each() * 95;
+plan tests => repeat_each() * 105;
 run_tests();
 
 
@@ -527,5 +527,77 @@ X-Filler-24: x
 X-Filler-25: x
 Accept-Encoding: gzip
 Accept-Encoding: zstd
+--- response_headers
+Content-Encoding: zstd
+
+
+
+=== TEST 35: q-values, gzip with a higher q wins
+--- config
+    location /t {
+        zstd on;
+        zstd_types text/plain;
+        gzip on;
+        gzip_types text/plain;
+        alias ../../t/suite/test;
+    }
+--- more_headers
+Accept-Encoding: zstd;q=0.5, gzip;q=0.9
+--- response_headers
+Content-Encoding: gzip
+
+
+
+=== TEST 36: q-values, br with a higher q stops zstd
+--- more_headers
+Accept-Encoding: br;q=1, zstd;q=0.5
+--- response_headers
+!Content-Encoding
+
+
+
+=== TEST 37: q-values, zstd wins a tie with gzip
+--- config
+    location /t {
+        zstd on;
+        zstd_types text/plain;
+        gzip on;
+        gzip_types text/plain;
+        alias ../../t/suite/test;
+    }
+--- more_headers
+Accept-Encoding: gzip, zstd
+--- response_headers
+Content-Encoding: zstd
+
+
+
+=== TEST 38: q-values, zstd wins a tie with gzip and br
+--- config
+    location /t {
+        zstd on;
+        zstd_types text/plain;
+        gzip on;
+        gzip_types text/plain;
+        alias ../../t/suite/test;
+    }
+--- more_headers
+Accept-Encoding: br;q=0.9, gzip;q=0.9, zstd;q=0.9
+--- response_headers
+Content-Encoding: zstd
+
+
+
+=== TEST 39: q-values, zstd with the higher q wins
+--- config
+    location /t {
+        zstd on;
+        zstd_types text/plain;
+        gzip on;
+        gzip_types text/plain;
+        alias ../../t/suite/test;
+    }
+--- more_headers
+Accept-Encoding: gzip;q=0.5, zstd;q=0.6
 --- response_headers
 Content-Encoding: zstd

@@ -139,3 +139,43 @@ GET /s.txt
 Accept-Encoding: gzip, br, zstd
 --- response_headers
 Content-Encoding: zstd
+
+
+
+=== TEST 6: zstd and brotli filters, br with a higher q
+--- config
+    location /t {
+        zstd on;
+        zstd_types text/plain;
+        brotli on;
+        brotli_types text/plain;
+        alias ../../t/suite/test;
+    }
+--- request
+GET /t
+--- more_headers
+Accept-Encoding: br;q=1, zstd;q=0.5
+--- response_headers
+Content-Encoding: br
+
+
+
+=== TEST 7: zstd_static and brotli_static, br with a higher q
+--- config
+    location /s.txt {
+        zstd_static on;
+        brotli_static on;
+    }
+--- user_files
+>>> s.txt
+plain
+>>> s.txt.br
+br
+>>> s.txt.zst
+zstd
+--- request
+GET /s.txt
+--- more_headers
+Accept-Encoding: br;q=1, zstd;q=0.5
+--- response_headers
+Content-Encoding: br
