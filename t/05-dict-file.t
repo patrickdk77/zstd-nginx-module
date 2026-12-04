@@ -21,4 +21,4 @@ __DATA__
 GET /t
 --- must_die
 --- error_log
-"zstd_dict_file" directive is removed because browsers cannot decode zstd responses made with a dictionary
+"zstd_dict_file" directive is removed because browsers cannot decode zstd responses made with a dictionary, use zstd_dcz_dictionary
