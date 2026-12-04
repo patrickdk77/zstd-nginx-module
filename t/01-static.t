@@ -18,7 +18,7 @@ our $zst_etag = sprintf('"%x-%x"', $mtime, $zst_len);
 no_long_string();
 log_level 'debug';
 repeat_each(3);
-plan tests => repeat_each() * ((blocks() - 3) * 5 + 3);
+plan tests => repeat_each() * 45;
 run_tests();
 
 
@@ -210,3 +210,17 @@ GET /test2
 --- more_headers
 Accept-Encoding: gzip, br
 --- error_code: 404
+
+
+
+=== TEST 11: zstd_static with an unknown value
+--- config
+    location /test {
+        zstd_static maybe;
+        root ../../t/suite;
+    }
+--- request
+GET /test
+--- must_die
+--- error_log
+invalid value "maybe"
