@@ -62,6 +62,7 @@ typedef struct {
 typedef struct {
     ngx_flag_t                   enable;
     ngx_flag_t                   dcz;
+    ngx_flag_t                   dcz_offer;
     ngx_int_t                    level;
     ssize_t                      min_length;
     size_t                       target_cblock_size;
@@ -74,6 +75,7 @@ typedef struct {
     ngx_array_t                 *bypass;
 
     ngx_str_t                    dcz_uri;
+    ngx_str_t                    dcz_link;
 
     ngx_http_zstd_dcz_dict_t    *dcz_dict;
 
@@ -269,6 +271,13 @@ static ngx_command_t  ngx_http_zstd_filter_commands[] = {
       offsetof(ngx_http_zstd_loc_conf_t, dcz),
       NULL },
 
+    { ngx_string("zstd_dcz_offer"),
+      NGX_HTTP_MAIN_CONF|NGX_HTTP_SRV_CONF|NGX_HTTP_LOC_CONF|NGX_CONF_FLAG,
+      ngx_conf_set_flag_slot,
+      NGX_HTTP_LOC_CONF_OFFSET,
+      offsetof(ngx_http_zstd_loc_conf_t, dcz_offer),
+      NULL },
+
     { ngx_string("zstd_dcz_dictionary_uri"),
       NGX_HTTP_MAIN_CONF|NGX_HTTP_SRV_CONF|NGX_CONF_TAKE1,
       ngx_conf_set_str_slot,
@@ -322,6 +331,9 @@ static ngx_int_t
 ngx_http_zstd_header_filter(ngx_http_request_t *r)
 {
     ngx_table_elt_t           *h;
+#if (nginx_version >= 1013009)
+    ngx_table_elt_t          **ph;
+#endif
     ngx_http_zstd_ae_t         ae;
     ngx_http_zstd_ctx_t       *ctx;
     ngx_http_zstd_dcz_dict_t  *dict, *dcz;
@@ -330,16 +342,60 @@ ngx_http_zstd_header_filter(ngx_http_request_t *r)
     zlcf = ngx_http_get_module_loc_conf(r, ngx_http_zstd_filter_module);
 
     if (!zlcf->enable
-        || (r->headers_out.status != NGX_HTTP_OK
-            && r->headers_out.status != NGX_HTTP_FORBIDDEN
-            && r->headers_out.status != NGX_HTTP_NOT_FOUND)
-       || (r->headers_out.content_encoding
-           && r->headers_out.content_encoding->value.len)
-       || (r->headers_out.content_length_n != -1
-           && r->headers_out.content_length_n < zlcf->min_length)
-       || ngx_http_test_content_type(r, &zlcf->types) == NULL
-       || r->header_only
-       || r != r->main)
+        || r != r->main
+        || ngx_http_test_content_type(r, &zlcf->types) == NULL)
+    {
+        return ngx_http_next_header_filter(r);
+    }
+
+    if (zlcf->dcz_link.len && r->headers_out.status == NGX_HTTP_OK) {
+        h = ngx_list_push(&r->headers_out.headers);
+        if (h == NULL) {
+            return NGX_ERROR;
+        }
+
+        h->hash = 1;
+        ngx_str_set(&h->key, "Link");
+        h->value = zlcf->dcz_link;
+
+#if (nginx_version >= 1023000)
+
+        h->next = NULL;
+
+        for (ph = &r->headers_out.link; *ph; ph = &(*ph)->next) {
+            /* void */
+        }
+
+        *ph = h;
+
+#elif (nginx_version >= 1013009)
+
+        if (r->headers_out.link.elts == NULL
+            && ngx_array_init(&r->headers_out.link, r->pool, 1,
+                              sizeof(ngx_table_elt_t *))
+               != NGX_OK)
+        {
+            return NGX_ERROR;
+        }
+
+        ph = ngx_array_push(&r->headers_out.link);
+        if (ph == NULL) {
+            return NGX_ERROR;
+        }
+
+        *ph = h;
+
+#endif
+    }
+
+    if ((r->headers_out.status != NGX_HTTP_OK
+         && r->headers_out.status != NGX_HTTP_FORBIDDEN
+         && r->headers_out.status != NGX_HTTP_NOT_FOUND)
+        || (r->headers_out.content_encoding
+            && r->headers_out.content_encoding->value.len)
+        || (r->headers_out.content_length_n != -1
+            && r->headers_out.content_length_n < zlcf->min_length)
+        || r->header_only)
     {
         return ngx_http_next_header_filter(r);
     }
@@ -1529,6 +1585,7 @@ ngx_http_zstd_create_loc_conf(ngx_conf_t *cf)
      *    conf->types = { NULL };
      *    conf->types_keys = NULL;
      *    conf->dcz_uri = { 0, NULL };
+     *    conf->dcz_link = { 0, NULL };
      *    conf->dcz_cdict = NULL;
      *    conf->dcz_window_log = 0;
      *    conf->dcz_attach = 0;
@@ -1536,6 +1593,7 @@ ngx_http_zstd_create_loc_conf(ngx_conf_t *cf)
 
     conf->enable = NGX_CONF_UNSET;
     conf->dcz = NGX_CONF_UNSET;
+    conf->dcz_offer = NGX_CONF_UNSET;
     conf->dcz_dict = NGX_CONF_UNSET_PTR;
     conf->level = NGX_HTTP_ZSTD_LEVEL_UNSET;
     conf->min_length = NGX_CONF_UNSET;
@@ -1552,6 +1610,9 @@ ngx_http_zstd_merge_loc_conf(ngx_conf_t *cf, void *parent, void *child)
     ngx_http_zstd_loc_conf_t *prev = parent;
     ngx_http_zstd_loc_conf_t *conf = child;
 
+    u_char                     *p;
+    size_t                      len;
+    ngx_str_t                  *etag;
     ngx_http_zstd_loc_conf_t   *srv;
     ngx_http_zstd_dcz_cdict_t  *dcd;
     ngx_http_zstd_main_conf_t  *zmcf;
@@ -1559,6 +1620,7 @@ ngx_http_zstd_merge_loc_conf(ngx_conf_t *cf, void *parent, void *child)
 
     ngx_conf_merge_value(conf->enable, prev->enable, 0);
     ngx_conf_merge_value(conf->dcz, prev->dcz, 1);
+    ngx_conf_merge_value(conf->dcz_offer, prev->dcz_offer, 1);
     ngx_conf_merge_str_value(conf->dcz_uri, prev->dcz_uri,
                              "/zstd-dcz-dictionary");
     ngx_conf_merge_ptr_value(conf->dcz_dict, prev->dcz_dict, NULL);
@@ -1599,6 +1661,25 @@ ngx_http_zstd_merge_loc_conf(ngx_conf_t *cf, void *parent, void *child)
         conf->dcz_cdict = dcd->cdict;
         conf->dcz_window_log = dcd->window_log;
         conf->dcz_attach = dcd->attach;
+    }
+
+    if (conf->dcz_cdict && conf->dcz_offer) {
+        etag = &conf->dcz_dict->etag;
+
+        len = sizeof("<?h=>; rel=\"compression-dictionary\"") - 1
+              + conf->dcz_uri.len + etag->len - 2;
+
+        p = ngx_pnalloc(cf->pool, len);
+        if (p == NULL) {
+            return NGX_CONF_ERROR;
+        }
+
+        conf->dcz_link.data = p;
+
+        p = ngx_sprintf(p, "<%V?h=%*s>; rel=\"compression-dictionary\"",
+                        &conf->dcz_uri, etag->len - 2, etag->data + 1);
+
+        conf->dcz_link.len = p - conf->dcz_link.data;
     }
 
     return NGX_CONF_OK;
