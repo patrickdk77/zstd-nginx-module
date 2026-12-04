@@ -16,6 +16,10 @@
 
 #define NGX_HTTP_ZSTD_LEVEL_UNSET           NGX_MAX_INT_T_VALUE
 
+#define NGX_HTTP_ZSTD_WINDOW_LOG_MAX        23
+#define NGX_HTTP_ZSTD_HASH_LOG_MAX          22
+#define NGX_HTTP_ZSTD_CHAIN_LOG_MAX         24
+
 
 typedef struct {
     ngx_flag_t                   enable;
@@ -596,6 +600,37 @@ ngx_http_zstd_filter_start(ngx_http_request_t *r, ngx_http_zstd_ctx_t *ctx)
                       "ZSTD_CCtx_setParameter(ZSTD_c_compressionLevel) "
                       "failed: %s", ZSTD_getErrorName(rc));
         return NGX_ERROR;
+    }
+
+    /* no level up to 19 needs a larger window or CCtx than level 19 */
+
+    if (zlcf->level > 19) {
+        rc = ZSTD_CCtx_setParameter(ctx->cctx, ZSTD_c_windowLog,
+                                    NGX_HTTP_ZSTD_WINDOW_LOG_MAX);
+        if (ZSTD_isError(rc)) {
+            ngx_log_error(NGX_LOG_ALERT, r->connection->log, 0,
+                          "ZSTD_CCtx_setParameter(ZSTD_c_windowLog) "
+                          "failed: %s", ZSTD_getErrorName(rc));
+            return NGX_ERROR;
+        }
+
+        rc = ZSTD_CCtx_setParameter(ctx->cctx, ZSTD_c_hashLog,
+                                    NGX_HTTP_ZSTD_HASH_LOG_MAX);
+        if (ZSTD_isError(rc)) {
+            ngx_log_error(NGX_LOG_ALERT, r->connection->log, 0,
+                          "ZSTD_CCtx_setParameter(ZSTD_c_hashLog) "
+                          "failed: %s", ZSTD_getErrorName(rc));
+            return NGX_ERROR;
+        }
+
+        rc = ZSTD_CCtx_setParameter(ctx->cctx, ZSTD_c_chainLog,
+                                    NGX_HTTP_ZSTD_CHAIN_LOG_MAX);
+        if (ZSTD_isError(rc)) {
+            ngx_log_error(NGX_LOG_ALERT, r->connection->log, 0,
+                          "ZSTD_CCtx_setParameter(ZSTD_c_chainLog) "
+                          "failed: %s", ZSTD_getErrorName(rc));
+            return NGX_ERROR;
+        }
     }
 
     return NGX_OK;

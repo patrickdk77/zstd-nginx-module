@@ -21,6 +21,19 @@ sub unzstd {
     return `zstd -dcq $file 2>/dev/null`;
 }
 
+sub window_size {
+    my ($data) = @_;
+    my ($fh, $file) = tempfile(UNLINK => 1);
+
+    binmode($fh);
+    print $fh $data;
+    close($fh);
+
+    my $out = `zstd -lv $file 2>&1`;
+
+    return $out =~ /Window Size: .*?\((\d+) B\)/ ? $1 : "no window: $out";
+}
+
 sub nap {
     select(undef, undef, undef, $_[0]);
 }
@@ -61,6 +74,15 @@ sub reply {
         print $c $head, "Transfer-Encoding: chunked\r\n\r\n";
         nap(0.3);
         chunk($c, "x");
+        print $c "0\r\n\r\n";
+
+    } elsif ($path eq '/window') {
+        print $c $head, "Transfer-Encoding: chunked\r\n\r\n";
+        for my $i (0 .. 1) {
+            nap(0.2);
+            chunk($c, CORE::join('', map { "window $i line $_\n" }
+                                         1 .. 4000));
+        }
         print $c "0\r\n\r\n";
 
     } elsif ($path eq '/sse') {
@@ -290,3 +312,24 @@ Content-Encoding: zstd
 \&main::unzstd
 --- response_body eval
 $::big
+
+
+
+=== TEST 8: level 22 keeps the window at 8 MiB
+--- config
+    location /window {
+        zstd on;
+        zstd_comp_level 22;
+        proxy_pass http://127.0.0.1:$TEST_NGINX_BACKEND_PORT;
+    }
+--- request
+GET /window
+--- more_headers
+Accept-Encoding: zstd
+--- timeout: 10
+--- response_headers
+Content-Encoding: zstd
+--- response_body_filters eval
+\&main::window_size
+--- response_body chomp
+8388608
