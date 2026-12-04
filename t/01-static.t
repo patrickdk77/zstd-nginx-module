@@ -18,7 +18,7 @@ our $zst_etag = sprintf('"%x-%x"', $mtime, $zst_len);
 no_long_string();
 log_level 'debug';
 repeat_each(3);
-plan tests => repeat_each() * 51;
+plan tests => repeat_each() * 53;
 run_tests();
 
 
@@ -295,3 +295,22 @@ Accept-Encoding: gzip
 Accept-Encoding: zstd
 --- response_headers
 Content-Encoding: zstd
+
+
+
+=== TEST 15: zstd_static on with no .zst leaves the request to gzip
+--- config
+    location /plain.txt {
+        zstd_static on;
+        gzip on;
+        gzip_types text/plain;
+    }
+--- user_files
+>>> plain.txt
+zstd_static finds no plain.txt.zst, so gzip may compress this file.
+--- request
+GET /plain.txt
+--- more_headers
+Accept-Encoding: gzip, zstd
+--- response_headers
+Content-Encoding: gzip

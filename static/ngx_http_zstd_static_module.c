@@ -43,7 +43,6 @@ static ngx_command_t  ngx_http_zstd_static_commands[] = {
 
 
 static ngx_int_t ngx_http_zstd_static_handler(ngx_http_request_t *r);
-static ngx_int_t ngx_http_zstd_ok(ngx_http_request_t *r);
 static void * ngx_http_zstd_static_create_loc_conf(ngx_conf_t *cf);
 static char * ngx_http_zstd_static_merge_loc_conf(ngx_conf_t *cf, void *parent,
     void *child);
@@ -112,7 +111,7 @@ ngx_http_zstd_static_handler(ngx_http_request_t *r)
     }
 
     if (zscf->enable == NGX_HTTP_ZSTD_STATIC_ON) {
-        rc = ngx_http_zstd_ok(r);
+        rc = ngx_http_zstd_accepted(r);
 
     } else {
         rc = NGX_OK;
@@ -250,6 +249,9 @@ ngx_http_zstd_static_handler(ngx_http_request_t *r)
     ngx_str_set(&h->value, "zstd");
     r->headers_out.content_encoding = h;
 
+    r->gzip_tested = 1;
+    r->gzip_ok = 0;
+
     b = ngx_calloc_buf(r->pool);
     if (b == NULL) {
         return NGX_HTTP_INTERNAL_SERVER_ERROR;
@@ -282,20 +284,6 @@ ngx_http_zstd_static_handler(ngx_http_request_t *r)
     out.next = NULL;
 
     return ngx_http_output_filter(r, &out);
-}
-
-
-static ngx_int_t
-ngx_http_zstd_ok(ngx_http_request_t *r)
-{
-    if (ngx_http_zstd_accepted(r) != NGX_OK) {
-        return NGX_DECLINED;
-    }
-
-    r->gzip_tested = 1;
-    r->gzip_ok = 0;
-
-    return NGX_OK;
 }
 
 
