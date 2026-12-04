@@ -18,7 +18,7 @@ our $zst_etag = sprintf('"%x-%x"', $mtime, $zst_len);
 no_long_string();
 log_level 'debug';
 repeat_each(3);
-plan tests => repeat_each() * 57;
+plan tests => repeat_each() * 64;
 run_tests();
 
 
@@ -344,3 +344,45 @@ GET /test
 Accept-Encoding: zstd, gzip;q=0.5
 --- response_headers
 Content-Encoding: zstd
+
+
+
+=== TEST 18: zstd_static on with a byte range
+--- config
+    location /test {
+        zstd_static on;
+        root ../../t/suite;
+    }
+--- request
+GET /test
+--- more_headers
+Accept-Encoding: zstd
+Range: bytes=0-9
+--- error_code: 206
+--- response_headers eval
+"Content-Encoding: zstd
+Content-Length: 10
+Content-Range: bytes 0-9/$::zst_len"
+
+
+
+=== TEST 19: zstd_static always with an empty .zst in a subrequest
+--- config
+    location /ssi.html {
+        ssi on;
+    }
+    location /empty {
+        zstd_static always;
+    }
+--- user_files eval
+[
+    [ "ssi.html" => "a<!--# include virtual=\"/empty\" -->b\n" ],
+    [ "empty" => "" ],
+    [ "empty.zst" => "" ],
+]
+--- request
+GET /ssi.html
+--- response_body
+ab
+--- no_error_log
+[alert]
