@@ -48,14 +48,15 @@ typedef struct {
 
     ngx_http_request_t          *request;
 
-    size_t                       bytes_in;
-    size_t                       bytes_out;
+    off_t                        bytes_in;
+    off_t                        bytes_out;
 
     unsigned                     action:2;
     unsigned                     last:1;
     unsigned                     redo:1;
     unsigned                     flush:1;
     unsigned                     done:1;
+    unsigned                     failed:1;
     unsigned                     nomem:1;
 } ngx_http_zstd_ctx_t;
 
@@ -373,6 +374,7 @@ ngx_http_zstd_body_filter(ngx_http_request_t *r, ngx_chain_t *in)
 failed:
 
     ctx->done = 1;
+    ctx->failed = 1;
     rv = ZSTD_freeCStream(ctx->cstream);
     if (ZSTD_isError(rv)) {
         ngx_log_error(NGX_LOG_ALERT, r->connection->log, 0,
@@ -797,24 +799,24 @@ static ngx_int_t
 ngx_http_zstd_ratio_variable(ngx_http_request_t *r,
     ngx_http_variable_value_t *vv, uintptr_t data)
 {
-    ngx_uint_t            ratio_int, ratio_frac;
+    off_t                 ratio_int, ratio_frac;
     ngx_http_zstd_ctx_t  *ctx;
 
     ctx = ngx_http_get_module_ctx(r, ngx_http_zstd_filter_module);
-    if (ctx == NULL || !ctx->done || ctx->bytes_out == 0) {
+    if (ctx == NULL || !ctx->done || ctx->failed || ctx->bytes_out == 0) {
         vv->not_found = 1;
         return NGX_OK;
     }
 
-    vv->data = ngx_pnalloc(r->pool, NGX_INT32_LEN + 3);
+    vv->data = ngx_pnalloc(r->pool, NGX_OFF_T_LEN + 4);
     if (vv->data == NULL) {
         return NGX_ERROR;
     }
 
-    ratio_int = (ngx_uint_t) ctx->bytes_in / ctx->bytes_out;
-    ratio_frac = (ngx_uint_t) (ctx->bytes_in * 1000 / ctx->bytes_out % 1000);
+    ratio_int = ctx->bytes_in / ctx->bytes_out;
+    ratio_frac = ctx->bytes_in * 1000 / ctx->bytes_out % 1000;
 
-    vv->len = ngx_sprintf(vv->data, "%ui.%03ui", ratio_int, ratio_frac)
+    vv->len = ngx_sprintf(vv->data, "%O.%03O", ratio_int, ratio_frac)
               - vv->data;
 
     vv->valid = 1;
