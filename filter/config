@@ -1,111 +1,95 @@
-ngx_feature_incs="#include <zstd.h>"
+ngx_feature_name=
+ngx_feature_run=no
+ngx_feature_incs="#include <zstd.h>
+#if ZSTD_VERSION_NUMBER < 10400
+#error libzstd 1.4.0 or newer is required
+#endif"
 ngx_feature_test="(void) ZSTD_createCCtx();"
-ngx_feature_libs=
-ngx_feature_run=yes
 
-ngx_zstd_opt_I=
-ngx_zstd_opt_L=
+# -l:NAME is GNU ld and lld only; other linkers find libzstd with -lzstd
+case "$NGX_PLATFORM" in
+    Linux:*)
+        ngx_zstd_so=-l:libzstd.so
+        ngx_zstd_so_in="$ZSTD_LIB/libzstd.so"
+    ;;
+    Darwin:*)
+        ngx_zstd_so=-lzstd
+        ngx_zstd_so_in="$ZSTD_LIB/libzstd.dylib"
+    ;;
+    *)
+        ngx_zstd_so=-lzstd
+        ngx_zstd_so_in="-L$ZSTD_LIB -lzstd"
+    ;;
+esac
 
 if [ -n "$ZSTD_INC" -o -n "$ZSTD_LIB" ]; then
-    ngx_feature="ZStandard static library in $ZSTD_INC and $ZSTD_LIB"
-    ngx_feature_path=$ZSTD_INC
-
-    # we try the static shared library firstly
-    ngx_zstd_opt_I="-I$ZSTD_INC -DZSTD_STATIC_LINKING_ONLY"
-    ngx_zstd_opt_L="$ZSTD_LIB/libzstd.a"
-    SAVED_CC_TAST_FLAGS=$CC_TEST_FLAGS
-    CC_TEST_FLAGS="$ngx_zstd_opt_I $CC_TEST_FLAGS"
-    SAVED_NGX_TEST_LD_OPT=$NGX_TEST_LD_OPT
-    NGX_TEST_LD_OPT="$ngx_zstd_opt_L $NGX_TEST_LD_OPT"
-
-    . auto/feature
-
-    # restore
-    CC_TEST_FLAGS=$SAVED_CC_TAST_FLAGS
-    NGX_TEST_LD_OPT=$SAVED_NGX_TEST_LD_OPT
-
-    if [ $ngx_found = no ]; then
-        # then try the dynamic shared library
-        ngx_feature="ZStandard dynamic library in $ZSTD_INC and $ZSTD_LIB"
-        ngx_zstd_opt_L="-L$ZSTD_LIB -lzstd -Wl,-rpath, $ZSTD_LIB"
-
-        SAVED_CC_TAST_FLAGS=$CC_TEST_FLAGS
-        CC_TEST_FLAGS="$ngx_zstd_opt_I $CC_TEST_FLAGS"
-        SAVED_NGX_TEST_LD_OPT=$NGX_TEST_LD_OPT
-        NGX_TEST_LD_OPT="$ngx_zstd_opt_L $NGX_TEST_LD_OPT"
-
-        . auto/feature
-
-        # restore
-        CC_TEST_FLAGS=$SAVED_CC_TAST_FLAGS
-        NGX_TEST_LD_OPT=$SAVED_NGX_TEST_LD_OPT
-
-        if [ $ngx_found = no ]; then
-            cat << END
-            $0: error: ngx_http_zstd_filter_module requires the ZStandard library, please be sure that "\$ZSTD_INC" and "\$ZSTD_LIB" are set correctly.
-END
-            exit 1
-        fi
-
-    fi
+    ngx_feature_path="$ZSTD_INC"
+    ngx_zstd_where=" in $ZSTD_INC and $ZSTD_LIB"
+    ngx_zstd_static="$ZSTD_LIB/libzstd.a"
+    ngx_zstd_shared="$ngx_zstd_so_in -Wl,-rpath,$ZSTD_LIB"
 else
-    # auto-discovery
-    ngx_feature="ZStandard static library"
-    ngx_zstd_opt_I="-DZSTD_STATIC_LINKING_ONLY"
-    ngx_zstd_opt_L="-l:libzstd.a"
-
-    # still we consider the static library firstly
-    SAVED_CC_TAST_FLAGS=$CC_TEST_FLAGS
-    CC_TEST_FLAGS="$ngx_zstd_opt_I $CC_TEST_FLAGS"
-    SAVED_NGX_TEST_LD_OPT=$NGX_TEST_LD_OPT
-    NGX_TEST_LD_OPT="$ngx_zstd_opt_L $NGX_TEST_LD_OPT"
-
-    . auto/feature
-
-    # restore
-    CC_TEST_FLAGS=$SAVED_CC_TAST_FLAGS
-    NGX_TEST_LD_OPT=$SAVED_NGX_TEST_LD_OPT
-
-    if [ $ngx_found = no ]; then
-
-        ngx_feature="ZStandard dynamic library"
-        ngx_zstd_opt_L="-lzstd"
-        SAVED_CC_TAST_FLAGS=$CC_TEST_FLAGS
-        CC_TEST_FLAGS="$ngx_zstd_opt_I $CC_TEST_FLAGS"
-        SAVED_NGX_TEST_LD_OPT=$NGX_TEST_LD_OPT
-        NGX_TEST_LD_OPT="$ngx_zstd_opt_L $NGX_TEST_LD_OPT"
-
-        . auto/feature
-
-        if [ $ngx_found = no ]; then
-            cat << END
-            $0: error: ngx_http_zstd_filter_module requires the ZStandard library.
-END
-            exit 1
-        fi
-
-        # restore
-        CC_TEST_FLAGS=$SAVED_CC_TAST_FLAGS
-        NGX_TEST_LD_OPT=$SAVED_NGX_TEST_LD_OPT
-
-        cat << END
-        $0: warning: ngx_http_zstd_filter_module uses advanced ZStandard APIs (which are still considered experimental) while you are trying to link the dynamic shared library.
-END
-    fi
-
-    # TODO we need more tries for the different OS port.
+    ngx_feature_path=
+    ngx_zstd_where=
+    ngx_zstd_static="-l:libzstd.a"
+    ngx_zstd_shared="$ngx_zstd_so"
 fi
 
-NGX_LD_OPT="$ngx_zstd_opt_L $NGX_LD_OPT"
+# distro builds of libzstd.a lack -fPIC, so a module .so cannot use it
+if [ "$ngx_module_link" = DYNAMIC ]; then
+    ngx_zstd_order="shared static"
+else
+    ngx_zstd_order="static shared"
+fi
+
+for ngx_zstd_kind in $ngx_zstd_order; do
+    if [ $ngx_zstd_kind = static ]; then
+        ngx_feature="ZStandard static library$ngx_zstd_where"
+        ngx_feature_libs="$ngx_zstd_static"
+    else
+        ngx_feature="ZStandard dynamic library$ngx_zstd_where"
+        ngx_feature_libs="$ngx_zstd_shared"
+    fi
+
+    . auto/feature
+
+    if [ $ngx_found = yes ]; then
+        break
+    fi
+done
+
+if [ $ngx_found = no ]; then
+    if [ -n "$ngx_zstd_where" ]; then
+        cat << END
+            $0: error: ngx_http_zstd_filter_module requires the ZStandard library 1.4.0 or newer, please be sure that "\$ZSTD_INC" and "\$ZSTD_LIB" are set correctly.
+END
+    else
+        cat << END
+            $0: error: ngx_http_zstd_filter_module requires the ZStandard library 1.4.0 or newer.
+END
+    fi
+
+    exit 1
+fi
+
+ngx_zstd_opt_L="$ngx_feature_libs"
+
+if [ $ngx_zstd_kind = shared ]; then
+    have=NGX_HTTP_ZSTD_SHARED_LIB . auto/have
+
+    cat << END
+        $0: warning: ngx_http_zstd_filter_module links libzstd.so and uses its experimental API, rebuild the module whenever libzstd is upgraded.
+END
+fi
 
 HTTP_ZSTD_SRCS="$ngx_addon_dir/filter/ngx_http_zstd_filter_module.c"
 
 ngx_addon_name=ngx_http_zstd_filter_module
 ngx_module_type=HTTP_FILTER
 ngx_module_name=ngx_http_zstd_filter_module
-ngx_module_incs="$ngx_zstd_opt_I"
+ngx_module_incs="$ZSTD_INC $ngx_addon_dir/common"
+ngx_module_deps="$ngx_addon_dir/common/ngx_http_zstd_common.h"
 ngx_module_srcs=$HTTP_ZSTD_SRCS
-ngx_module_libs=$NGX_LD_OPT
+ngx_module_libs="$ngx_zstd_opt_L"
 ngx_module_order="$ngx_module_name \
                   ngx_pagespeed \
                   ngx_http_postpone_filter_module \
@@ -125,11 +109,19 @@ ngx_module_order="$ngx_module_name \
 
 . auto/module
 
+have=NGX_HTTP_GZIP . auto/have
+
 if [ "$ngx_module_link" != DYNAMIC ]; then
     # ngx_module_order doesn't work with static modules,
     # so we must re-order filters here.
 
-    if [ "$HTTP_GZIP" = YES ]; then
+    ngx_zstd_filters=" `echo $HTTP_FILTER_MODULES` "
+
+    if echo "$ngx_zstd_filters" \
+       | grep " ngx_http_brotli_filter_module " >/dev/null
+    then
+        next=ngx_http_brotli_filter_module
+    elif [ "$HTTP_GZIP" = YES ]; then
         next=ngx_http_gzip_filter_module
     elif echo $HTTP_FILTER_MODULES | grep pagespeed_etag_filter >/dev/null; then
         next=ngx_pagespeed_etag_filter
@@ -137,8 +129,19 @@ if [ "$ngx_module_link" != DYNAMIC ]; then
         next=ngx_http_range_header_filter_module
     fi
 
-    HTTP_FILTER_MODULES=`echo $HTTP_FILTER_MODULES \
-                         | sed "s/$ngx_module_name//" \
-                         | sed "s/$next/$next $ngx_module_name/"`
+    ngx_zstd_filters=`echo "$ngx_zstd_filters" \
+                      | sed -e "s/ $ngx_module_name / /" \
+                            -e "s/ $next / $next $ngx_module_name /"`
+
+    case "$ngx_zstd_filters" in
+        *" $next $ngx_module_name "*)
+            ;;
+        *)
+            echo "$0: error: cannot place $ngx_module_name after $next"
+            exit 1
+            ;;
+    esac
+
+    HTTP_FILTER_MODULES=`echo $ngx_zstd_filters`
 fi
 
