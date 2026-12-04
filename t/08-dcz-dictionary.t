@@ -24,6 +24,24 @@ our $file = "$dir/site-$hex.dict";
 
 write_file($file, $dict);
 
+our $no_brotli = system('brotli --version >/dev/null 2>&1') != 0;
+
+if ($no_brotli) {
+    write_file("$file.br", "stands in for brotli\n");
+
+} else {
+    system('brotli', '-q', '11', '-w', '24', '-k', '-f', $file) == 0
+        or die "brotli failed\n";
+}
+
+our $br_body = do {
+    local $/;
+    open(my $fh, '<:raw', "$file.br") or die "$file.br: $!\n";
+    <$fh>;
+};
+our $br_len = length $br_body;
+our $br_etag = sprintf('"%s-%08x"', substr($hex, 0, 16), crc32($br_body));
+
 sub digest {
     return sha256_hex($_[0]) . ' ' . length($_[0]);
 }
@@ -97,6 +115,39 @@ sub inm {
     return "@status";
 }
 
+sub br_file {
+    return $_[0] eq $br_body ? "the .br file" : length($_[0]) . " other bytes";
+}
+
+sub unbrotli {
+    my ($fh, $tmp) = tempfile(UNLINK => 1);
+
+    binmode($fh);
+    print $fh $_[0];
+    close($fh);
+
+    my $raw = `brotli -dc $tmp 2>/dev/null`;
+
+    return sha256_hex($raw) . ' ' . length($raw);
+}
+
+sub inm_br {
+    my (undef, $zst) = fetch('HEAD', "Accept-Encoding: zstd\r\n");
+    my @status;
+
+    for my $h ("Accept-Encoding: br\r\nIf-None-Match: $br_etag\r\n",
+               "Accept-Encoding: br\r\nIf-None-Match: $zst\r\n",
+               "Accept-Encoding: br\r\nIf-None-Match: $etag\r\n",
+               "Accept-Encoding: zstd\r\nIf-None-Match: $br_etag\r\n",
+               "If-None-Match: $br_etag\r\n")
+    {
+        my ($status) = fetch('GET', $h);
+        push @status, $status;
+    }
+
+    return "@status";
+}
+
 sub nginx_t {
     my ($http) = @_;
     my $prefix = tempdir(CLEANUP => 1);
@@ -127,7 +178,7 @@ die "nginx -t failed for set_real_ip_from:\n$out"
 
 repeat_each(2);
 no_shuffle();
-plan tests => repeat_each() * 94 + 19;
+plan tests => repeat_each() * 134 + 19;
 
 ($rc, $out) = nginx_t("zstd on; zstd_dcz_dictionary_uri dict; server {}");
 is($rc, 1, 'a relative zstd_dcz_dictionary_uri fails nginx -t');
@@ -625,3 +676,166 @@ Accept-Encoding: zstd
 \&main::zst
 --- response_body eval
 "$::hex $::len, smaller than the file, ETag names these bytes"
+
+
+
+=== TEST 30: a client that accepts br gets the .br file
+--- http_config eval
+"zstd on; zstd_dcz_dictionary $::file;"
+--- config
+--- request
+GET /zstd-dcz-dictionary
+--- more_headers
+Accept-Encoding: gzip, deflate, br, zstd
+--- response_headers eval
+"Content-Type: application/octet-stream
+Content-Encoding: br
+Content-Length: $::br_len
+ETag: $::br_etag
+Use-As-Dictionary: match=\"/*\"
+Cache-Control: public, max-age=31536000
+Accept-Ranges: bytes
+Vary: Accept-Encoding"
+--- response_body_filters eval
+\&main::br_file
+--- response_body chomp
+the .br file
+
+
+
+=== TEST 31: the brotli copy decodes to the file
+--- skip_eval: 3: $::no_brotli
+--- http_config eval
+"zstd on; zstd_dcz_dictionary $::file;"
+--- config
+--- request
+GET /zstd-dcz-dictionary
+--- more_headers
+Accept-Encoding: br
+--- response_headers
+Content-Encoding: br
+--- response_body_filters eval
+\&main::unbrotli
+--- response_body eval
+"$::hex $::len"
+
+
+
+=== TEST 32: a lower q for br than for zstd gets the zstd copy
+--- http_config eval
+"zstd on; zstd_dcz_dictionary $::file;"
+--- config
+--- request
+GET /zstd-dcz-dictionary
+--- more_headers
+Accept-Encoding: br;q=0.5, zstd
+--- response_headers
+Content-Encoding: zstd
+--- response_body_filters eval
+\&main::zst
+--- response_body eval
+"$::hex $::len, smaller than the file, ETag names these bytes"
+
+
+
+=== TEST 33: br;q=0 gets the zstd copy
+--- http_config eval
+"zstd on; zstd_dcz_dictionary $::file;"
+--- config
+--- request
+GET /zstd-dcz-dictionary
+--- more_headers
+Accept-Encoding: br;q=0, zstd
+--- response_headers
+Content-Encoding: zstd
+--- response_body_filters eval
+\&main::zst
+--- response_body eval
+"$::hex $::len, smaller than the file, ETag names these bytes"
+
+
+
+=== TEST 34: gzip alone gets the raw bytes
+--- http_config eval
+"zstd on; zstd_dcz_dictionary $::file;"
+--- config
+--- request
+GET /zstd-dcz-dictionary
+--- more_headers
+Accept-Encoding: gzip
+--- response_headers eval
+"!Content-Encoding
+Content-Length: $::len
+ETag: $::etag
+Vary: Accept-Encoding"
+--- response_body_filters eval
+\&main::digest
+--- response_body eval
+"$::hex $::len"
+
+
+
+=== TEST 35: br alone gets the .br file
+--- http_config eval
+"zstd on; zstd_dcz_dictionary $::file;"
+--- config
+--- request
+GET /zstd-dcz-dictionary
+--- more_headers
+Accept-Encoding: br
+--- response_headers eval
+"Content-Encoding: br
+ETag: $::br_etag"
+--- response_body_filters eval
+\&main::br_file
+--- response_body chomp
+the .br file
+
+
+
+=== TEST 36: HEAD with br gets the brotli copy's headers
+--- http_config eval
+"zstd on; zstd_dcz_dictionary $::file;"
+--- config
+--- request
+HEAD /zstd-dcz-dictionary
+--- more_headers
+Accept-Encoding: br, zstd
+--- response_headers eval
+"Content-Encoding: br
+Content-Length: $::br_len
+ETag: $::br_etag"
+--- response_body
+
+
+
+=== TEST 37: the brotli copy's ETag matches only the brotli copy
+--- http_config eval
+"zstd on; zstd_dcz_dictionary $::file;"
+--- config
+--- request
+GET /zstd-dcz-dictionary
+--- response_body_filters eval
+\&main::inm_br
+--- response_body chomp
+304 200 200 200 200
+
+
+
+=== TEST 38: a range of the brotli copy
+--- http_config eval
+"zstd on; zstd_dcz_dictionary $::file;"
+--- config
+--- request
+GET /zstd-dcz-dictionary
+--- more_headers
+Accept-Encoding: br
+Range: bytes=0-9
+--- error_code: 206
+--- response_headers eval
+"Content-Encoding: br
+Content-Range: bytes 0-9/$::br_len"
+--- response_body_filters eval
+\&main::hex_body
+--- response_body eval
+unpack('H*', substr($::br_body, 0, 10))

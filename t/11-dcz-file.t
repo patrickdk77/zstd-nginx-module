@@ -1,4 +1,5 @@
 use Test::Nginx::Socket;
+use Compress::Zlib qw(crc32);
 use Cwd qw(realpath);
 use Digest::SHA qw(sha256_hex);
 use File::Temp qw(tempdir);
@@ -38,6 +39,21 @@ write_file("$dir/other-$other_hex.dict", $other);
 our $claimed = sha256_hex('not the dictionary');
 
 write_file("$dir/wrong-$claimed.dict", $dict);
+
+our $br_dict = CORE::join('', map { "brotli line $_ of the dcz file test\n" }
+                                   1 .. 3000);
+our $br_hex = sha256_hex($br_dict);
+
+mkdir("$dir/store") or die "mkdir $dir/store: $!\n";
+mkdir("$dir/links") or die "mkdir $dir/links: $!\n";
+write_file("$dir/store/site-$br_hex.dict", $br_dict);
+write_file("$dir/store/site-$br_hex.dict.br", "the sibling of the target\n");
+symlink("../store/site-$br_hex.dict", "$dir/links/current.dict")
+    or die "symlink: $!\n";
+write_file("$dir/links/current.dict.br", "not the sibling of the target\n");
+
+our $br_etag = sprintf('"%s-%08x"', substr($br_hex, 0, 16),
+                       crc32("the sibling of the target\n"));
 
 sub digest {
     return sha256_hex($_[0]) . ' ' . length($_[0]);
@@ -79,7 +95,7 @@ sub nginx_t {
 
 repeat_each(2);
 no_shuffle();
-plan tests => repeat_each() * (blocks() * 3 + 1) + 27;
+plan tests => repeat_each() * (blocks() * 3 + 3) + 33;
 
 my ($rc, $out, @lines);
 my $len = length $dict;
@@ -92,6 +108,14 @@ is($rc, 0, 'an upper case name passes nginx -t');
 like($out, re(qr/zstd_dcz_dictionary "\Q$dir\E\/site-$HEX\.dict": $len bytes,/,
               qr/ SHA-256 $hex$/m),
      'the log line gives the hash in lower case');
+
+($rc, $out) = nginx_t("zstd on; zstd_dcz_dictionary $dir/links/current.dict;"
+                      . " server {}");
+is($rc, 0, 'a symlink to a file with a .br sibling passes nginx -t');
+like($out, re(qr/zstd_dcz_dictionary "\Q$dir\E\/store\/site-$br_hex\.dict": /,
+              qr/.*, br copy "\Q$dir\E\/store\/site-$br_hex\.dict\.br" of /,
+              qr/26 bytes$/m),
+     'the log line gives the .br next to the target and its size');
 
 ($rc, $out) = nginx_t("zstd on; zstd_dcz_dictionary $dir/current.dict;"
                       . " server {}");
@@ -157,6 +181,21 @@ is($rc, 1, 'a file over 100 MiB fails nginx -t');
 like($out, re(qr/zstd_dcz_dictionary "\Q$bad\E\/big-$hex\.dict" is /,
               qr/larger than 104857600 bytes/),
      'a file over 100 MiB is rejected');
+
+write_file("$bad/ebr-$hex.dict", $dict);
+write_file("$bad/ebr-$hex.dict.br", '');
+($rc, $out) = nginx_t("zstd_dcz_dictionary $bad/ebr-$hex.dict; server {}");
+is($rc, 1, 'an empty .br sibling fails nginx -t');
+like($out, qr/zstd_dcz_dictionary "\Q$bad\E\/ebr-$hex\.dict\.br" is empty/,
+     'an empty .br sibling is named');
+
+write_file("$bad/fbr-$hex.dict", $dict);
+mkfifo("$bad/fbr-$hex.dict.br", 0600) or die "mkfifo: $!\n";
+($rc, $out) = nginx_t("zstd_dcz_dictionary $bad/fbr-$hex.dict; server {}");
+is($rc, 1, 'a FIFO as the .br sibling fails nginx -t at once');
+like($out, re(qr/zstd_dcz_dictionary "\Q$bad\E\/fbr-$hex\.dict\.br" is not /,
+              qr/a regular file/),
+     'a FIFO as the .br sibling is named');
 
 ($rc, $out) = nginx_t("zstd_dcz_dictionary $bad/missing.dict; server {}");
 is($rc, 1, 'a missing file fails nginx -t');
@@ -346,3 +385,37 @@ Host: other.test
 \&main::digest
 --- response_body eval
 "$::other_hex " . length($::other)
+
+
+
+=== TEST 10: a symlinked name takes the .br next to the target
+--- http_config eval
+"zstd on; zstd_dcz_dictionary $::dir/links/current.dict;"
+--- config
+--- request
+GET /zstd-dcz-dictionary
+--- more_headers
+Accept-Encoding: br, zstd
+--- response_headers eval
+"Content-Encoding: br
+ETag: $::br_etag"
+--- response_body
+the sibling of the target
+
+
+
+=== TEST 11: a file without a .br sibling serves zstd to br, zstd
+--- http_config eval
+"zstd on; zstd_dcz_dictionary $::dir/site-$::hex.dict;"
+--- config
+--- request
+GET /zstd-dcz-dictionary
+--- more_headers
+Accept-Encoding: br, zstd
+--- response_headers_like eval
+"Content-Encoding: zstd
+ETag: \"" . substr($::hex, 0, 16) . "-[0-9a-f]{8}\""
+--- response_body_filters eval
+sub { unpack('H*', substr($_[0], 0, 4)) }
+--- response_body chomp
+28b52ffd

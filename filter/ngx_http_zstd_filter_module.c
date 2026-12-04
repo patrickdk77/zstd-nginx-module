@@ -32,6 +32,8 @@ typedef struct {
     ngx_str_t                    etag;
     ngx_str_t                    zst;
     ngx_str_t                    zst_etag;
+    ngx_str_t                    br;
+    ngx_str_t                    br_etag;
     u_char                       hash[NGX_HTTP_ZSTD_DCZ_HASH_LEN];
 } ngx_http_zstd_dcz_dict_t;
 
@@ -123,7 +125,7 @@ static ngx_int_t ngx_http_zstd_preconfiguration(ngx_conf_t *cf);
 static ngx_int_t ngx_http_zstd_filter_init(ngx_conf_t *cf);
 static void *ngx_http_zstd_create_main_conf(ngx_conf_t *cf);
 static char *ngx_http_zstd_read_file(ngx_conf_t *cf, char *directive,
-    ngx_str_t *file, ngx_str_t *data);
+    ngx_str_t *file, ngx_str_t *data, ngx_uint_t optional);
 static void *ngx_http_zstd_create_loc_conf(ngx_conf_t *cf);
 static char *ngx_http_zstd_merge_loc_conf(ngx_conf_t *cf, void *parent,
     void *child);
@@ -871,7 +873,12 @@ ngx_http_zstd_dcz_dictionary_handler(ngx_http_request_t *r)
 
     ngx_http_zstd_parse_ae(r, &ae);
 
-    if (ae.zstd > 0) {
+    if (dict->br.len && ae.br > 0 && ae.br >= ae.zstd) {
+        body = &dict->br;
+        etag = &dict->br_etag;
+        ngx_str_set(&encoding, "br");
+
+    } else if (ae.zstd > 0) {
         body = &dict->zst;
         etag = &dict->zst_etag;
         ngx_str_set(&encoding, "zstd");
@@ -1017,7 +1024,7 @@ ngx_http_zstd_create_main_conf(ngx_conf_t *cf)
 
 static char *
 ngx_http_zstd_read_file(ngx_conf_t *cf, char *directive, ngx_str_t *file,
-    ngx_str_t *data)
+    ngx_str_t *data, ngx_uint_t optional)
 {
     off_t             size;
     char             *rv;
@@ -1030,6 +1037,10 @@ ngx_http_zstd_read_file(ngx_conf_t *cf, char *directive, ngx_str_t *file,
                        NGX_FILE_OPEN, 0);
 
     if (fd == NGX_INVALID_FILE) {
+        if (optional && ngx_errno == NGX_ENOENT) {
+            return NGX_CONF_OK;
+        }
+
         ngx_conf_log_error(NGX_LOG_EMERG, cf, ngx_errno,
                            ngx_open_file_n " \"%V\" failed", file);
         return NGX_CONF_ERROR;
@@ -1419,7 +1430,7 @@ ngx_http_zstd_dcz_dictionary(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
 
     u_char                      hash[NGX_HTTP_ZSTD_DCZ_HASH_LEN];
     u_char                     *p, *real;
-    ngx_str_t                  *value, name, resolved;
+    ngx_str_t                  *value, name, resolved, br;
     ngx_uint_t                  i, n;
     ngx_http_zstd_dcz_dict_t   *dict, **dp;
     ngx_http_zstd_main_conf_t  *zmcf;
@@ -1516,7 +1527,7 @@ ngx_http_zstd_dcz_dictionary(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
     ngx_memcpy(dict->hash, hash, NGX_HTTP_ZSTD_DCZ_HASH_LEN);
 
     if (ngx_http_zstd_read_file(cf, "zstd_dcz_dictionary", &dict->file,
-                                &dict->data)
+                                &dict->data, 0)
         != NGX_CONF_OK)
     {
         return NGX_CONF_ERROR;
@@ -1534,6 +1545,28 @@ ngx_http_zstd_dcz_dictionary(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
     *p = '"';
 
     if (ngx_http_zstd_dcz_compress(cf, dict) != NGX_OK) {
+        return NGX_CONF_ERROR;
+    }
+
+    br.len = dict->file.len + sizeof(".br") - 1;
+    br.data = ngx_pnalloc(cf->pool, br.len + 1);
+    if (br.data == NULL) {
+        return NGX_CONF_ERROR;
+    }
+
+    ngx_memcpy(ngx_cpymem(br.data, dict->file.data, dict->file.len), ".br",
+               sizeof(".br"));
+
+    if (ngx_http_zstd_read_file(cf, "zstd_dcz_dictionary", &br, &dict->br, 1)
+        != NGX_CONF_OK)
+    {
+        return NGX_CONF_ERROR;
+    }
+
+    if (dict->br.len
+        && ngx_http_zstd_dcz_etag(cf, &dict->etag, &dict->br, &dict->br_etag)
+           != NGX_OK)
+    {
         return NGX_CONF_ERROR;
     }
 
@@ -1698,9 +1731,19 @@ ngx_http_zstd_dcz_log_dicts(ngx_conf_t *cf)
 
         ngx_hex_dump(hex, dp[i]->hash, NGX_HTTP_ZSTD_DCZ_HASH_LEN);
 
+        if (dp[i]->br.len == 0) {
+            ngx_log_error(NGX_LOG_NOTICE, cf->log, 0,
+                          "zstd_dcz_dictionary \"%V\": %uz bytes, "
+                          "SHA-256 %*s",
+                          &dp[i]->file, dp[i]->data.len, sizeof(hex), hex);
+            continue;
+        }
+
         ngx_log_error(NGX_LOG_NOTICE, cf->log, 0,
-                      "zstd_dcz_dictionary \"%V\": %uz bytes, SHA-256 %*s",
-                      &dp[i]->file, dp[i]->data.len, sizeof(hex), hex);
+                      "zstd_dcz_dictionary \"%V\": %uz bytes, SHA-256 %*s, "
+                      "br copy \"%V.br\" of %uz bytes",
+                      &dp[i]->file, dp[i]->data.len, sizeof(hex), hex,
+                      &dp[i]->file, dp[i]->br.len);
     }
 }
 
