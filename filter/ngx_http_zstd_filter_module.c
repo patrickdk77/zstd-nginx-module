@@ -14,10 +14,6 @@
 #include <ngx_http_zstd_common.h>
 
 
-#define NGX_HTTP_ZSTD_FILTER_COMPRESS       0
-#define NGX_HTTP_ZSTD_FILTER_FLUSH          1
-#define NGX_HTTP_ZSTD_FILTER_END            2
-
 #define NGX_HTTP_ZSTD_LEVEL_UNSET           NGX_MAX_INT_T_VALUE
 
 
@@ -48,16 +44,14 @@ typedef struct {
     ZSTD_inBuffer                buffer_in;
     ZSTD_outBuffer               buffer_out;
 
-    ZSTD_CStream                *cstream;
+    ZSTD_CCtx                   *cctx;
 
     ngx_http_request_t          *request;
 
     off_t                        bytes_in;
     off_t                        bytes_out;
 
-    unsigned                     action:2;
     unsigned                     last:1;
-    unsigned                     redo:1;
     unsigned                     flush:1;
     unsigned                     done:1;
     unsigned                     failed:1;
@@ -83,10 +77,13 @@ static ngx_int_t ngx_http_zstd_filter_add_data(ngx_http_request_t *r,
     ngx_http_zstd_ctx_t *ctx);
 static ngx_int_t ngx_http_zstd_filter_get_buf(ngx_http_request_t *r,
     ngx_http_zstd_ctx_t *ctx);
-static ZSTD_CStream *ngx_http_zstd_filter_create_cstream(ngx_http_request_t *r,
+static ngx_int_t ngx_http_zstd_filter_start(ngx_http_request_t *r,
     ngx_http_zstd_ctx_t *ctx);
 static ngx_int_t ngx_http_zstd_filter_compress(ngx_http_request_t *r,
     ngx_http_zstd_ctx_t *ctx);
+static ngx_int_t ngx_http_zstd_filter_out(ngx_http_request_t *r,
+    ngx_http_zstd_ctx_t *ctx, ngx_buf_t *b);
+static void ngx_http_zstd_filter_free_cctx(void *data);
 static ngx_int_t ngx_http_zstd_ok(ngx_http_request_t *r);
 static ngx_int_t ngx_http_zstd_preconfiguration(ngx_conf_t *cf);
 static ngx_int_t ngx_http_zstd_filter_init(ngx_conf_t *cf);
@@ -96,8 +93,6 @@ static char *ngx_http_zstd_merge_loc_conf(ngx_conf_t *cf, void *parent,
 static ngx_int_t ngx_http_zstd_add_variables(ngx_conf_t *cf);
 static ngx_int_t ngx_http_zstd_ratio_variable(ngx_http_request_t *r,
     ngx_http_variable_value_t *vv, uintptr_t data);
-static void * ngx_http_zstd_filter_alloc(void *opaque, size_t size);
-static void ngx_http_zstd_filter_free(void *opaque, void *address);
 static char *ngx_http_zstd_comp_level(ngx_conf_t *cf, void *post, void *data);
 static char *ngx_http_zstd_dict_file(ngx_conf_t *cf, ngx_command_t *cmd,
     void *conf);
@@ -254,11 +249,10 @@ ngx_http_zstd_header_filter(ngx_http_request_t *r)
 static ngx_int_t
 ngx_http_zstd_body_filter(ngx_http_request_t *r, ngx_chain_t *in)
 {
-    size_t                rv;
-    ngx_int_t             flush, rc;
+    ngx_int_t             rc;
+    ngx_uint_t            flush;
     ngx_chain_t          *cl;
     ngx_http_zstd_ctx_t  *ctx;
-
 
     ctx = ngx_http_get_module_ctx(r, ngx_http_zstd_filter_module);
 
@@ -269,9 +263,8 @@ ngx_http_zstd_body_filter(ngx_http_request_t *r, ngx_chain_t *in)
     ngx_log_debug0(NGX_LOG_DEBUG_HTTP, r->connection->log, 0,
                    "http zstd filter");
 
-    if (ctx->cstream == NULL) {
-        ctx->cstream = ngx_http_zstd_filter_create_cstream(r, ctx);
-        if (ctx->cstream == NULL) {
+    if (ctx->cctx == NULL) {
+        if (ngx_http_zstd_filter_start(r, ctx) != NGX_OK) {
             goto failed;
         }
     }
@@ -361,15 +354,6 @@ ngx_http_zstd_body_filter(ngx_http_request_t *r, ngx_chain_t *in)
         flush = 0;
 
         if (ctx->done) {
-            rv = ZSTD_freeCStream(ctx->cstream);
-            if (ZSTD_isError(rv)) {
-                ngx_log_error(NGX_LOG_ALERT, r->connection->log, 0,
-                              "ZSTD_freeCStream() failed: %s",
-                              ZSTD_getErrorName(rv));
-
-                rc = NGX_ERROR;
-            }
-
             return rc;
         }
     }
@@ -378,11 +362,8 @@ failed:
 
     ctx->done = 1;
     ctx->failed = 1;
-    rv = ZSTD_freeCStream(ctx->cstream);
-    if (ZSTD_isError(rv)) {
-        ngx_log_error(NGX_LOG_ALERT, r->connection->log, 0,
-                      "ZSTD_freeCStream() failed: %s", ZSTD_getErrorName(rv));
-    }
+
+    ngx_http_zstd_filter_free_cctx(ctx);
 
     return NGX_ERROR;
 }
@@ -391,120 +372,119 @@ failed:
 static ngx_int_t
 ngx_http_zstd_filter_compress(ngx_http_request_t *r, ngx_http_zstd_ctx_t *ctx)
 {
-    size_t        rc, pos_in, pos_out;
-    char         *hint;
-    ngx_chain_t  *cl;
-    ngx_buf_t    *b;
+    size_t              rc, pos_in, pos_out;
+    ngx_buf_t          *b;
+    ZSTD_EndDirective   mode;
 
-    ngx_log_debug8(NGX_LOG_DEBUG_HTTP, r->connection->log, 0,
-                   "zstd compress in: src:%p pos:%ud size: %ud, "
-                   "dst:%p pos:%ud size:%ud flush:%d redo:%d",
+    if (ctx->last) {
+        mode = ZSTD_e_end;
+
+    } else if (ctx->flush) {
+        mode = ZSTD_e_flush;
+
+    } else {
+        mode = ZSTD_e_continue;
+    }
+
+    ngx_log_debug7(NGX_LOG_DEBUG_HTTP, r->connection->log, 0,
+                   "zstd compress in: src:%p pos:%uz size:%uz "
+                   "dst:%p pos:%uz size:%uz mode:%d",
                    ctx->buffer_in.src, ctx->buffer_in.pos, ctx->buffer_in.size,
                    ctx->buffer_out.dst, ctx->buffer_out.pos,
-                   ctx->buffer_out.size, ctx->flush, ctx->redo);
+                   ctx->buffer_out.size, (int) mode);
 
     pos_in = ctx->buffer_in.pos;
     pos_out = ctx->buffer_out.pos;
 
-    switch (ctx->action) {
-
-    case NGX_HTTP_ZSTD_FILTER_FLUSH:
-        hint = "ZSTD_flushStream() ";
-        rc = ZSTD_flushStream(ctx->cstream, &ctx->buffer_out);
-        break;
-
-    case NGX_HTTP_ZSTD_FILTER_END:
-        hint = "ZSTD_endStream() ";
-        rc = ZSTD_endStream(ctx->cstream, &ctx->buffer_out);
-        break;
-
-    default:
-        hint = "ZSTD_compressStream() ";
-        rc = ZSTD_compressStream(ctx->cstream, &ctx->buffer_out,
-                                 &ctx->buffer_in);
-        break;
-    }
+    rc = ZSTD_compressStream2(ctx->cctx, &ctx->buffer_out, &ctx->buffer_in,
+                              mode);
 
     if (ZSTD_isError(rc)) {
         ngx_log_error(NGX_LOG_ALERT, r->connection->log, 0,
-                      "%s failed: %s", hint, ZSTD_getErrorName(rc));
+                      "ZSTD_compressStream2() failed: %s",
+                      ZSTD_getErrorName(rc));
 
         return NGX_ERROR;
     }
 
-    ngx_log_debug6(NGX_LOG_DEBUG_HTTP, r->connection->log, 0,
-                   "zstd compress out: src:%p pos:%ud size: %ud, "
-                   "dst:%p pos:%ud size:%ud",
-                   ctx->buffer_in.src, ctx->buffer_in.pos, ctx->buffer_in.size,
-                   ctx->buffer_out.dst, ctx->buffer_out.pos,
-                   ctx->buffer_out.size);
+    ngx_log_debug3(NGX_LOG_DEBUG_HTTP, r->connection->log, 0,
+                   "zstd compress out: pos:%uz pos:%uz rc:%uz",
+                   ctx->buffer_in.pos, ctx->buffer_out.pos, rc);
 
-    ctx->in_buf->pos += ctx->buffer_in.pos - pos_in;
-    ctx->out_buf->last += ctx->buffer_out.pos - pos_out;
-    ctx->redo = 0;
+    if (ctx->buffer_in.pos != pos_in) {
+        ctx->in_buf->pos += ctx->buffer_in.pos - pos_in;
+    }
 
-    if (rc > 0) {
-        if (ctx->action == NGX_HTTP_ZSTD_FILTER_COMPRESS) {
-            ctx->action = NGX_HTTP_ZSTD_FILTER_FLUSH;
+    if (ctx->buffer_out.pos != pos_out) {
+        ctx->out_buf->last += ctx->buffer_out.pos - pos_out;
+
+    } else if (ctx->buffer_in.pos == pos_in
+               && (mode == ZSTD_e_continue || rc != 0))
+    {
+        ngx_log_error(NGX_LOG_ALERT, r->connection->log, 0,
+                      "ZSTD_compressStream2() made no progress");
+
+        return NGX_ERROR;
+    }
+
+    if (mode == ZSTD_e_continue || rc != 0) {
+
+        if (ctx->buffer_out.pos < ctx->buffer_out.size) {
+            return NGX_AGAIN;
         }
 
-        ctx->redo = 1;
+        /* the output buffer is full */
 
-    } else if (ctx->last && ctx->action != NGX_HTTP_ZSTD_FILTER_END) {
-        ctx->redo = 1;
-        ctx->action = NGX_HTTP_ZSTD_FILTER_END;
+        if (ngx_http_zstd_filter_out(r, ctx, ctx->out_buf) != NGX_OK) {
+            return NGX_ERROR;
+        }
 
-        /* pending to call the ZSTD_endStream() */
+        ngx_memzero(&ctx->buffer_out, sizeof(ZSTD_outBuffer));
 
-        return NGX_AGAIN;
-
-    } else {
-        ctx->action = NGX_HTTP_ZSTD_FILTER_COMPRESS; /* restore */
-    }
-
-    if (ngx_buf_size(ctx->out_buf) == 0) {
         return NGX_AGAIN;
     }
 
-    cl = ngx_alloc_chain_link(r->pool);
-    if (cl == NULL) {
-        return NGX_ERROR;
-    }
+    /* the flush or the end of the frame is complete */
 
     b = ctx->out_buf;
 
-    if (rc == 0 && (ctx->flush || ctx->last)) {
-        r->connection->buffered &= ~NGX_HTTP_GZIP_BUFFERED;
+    if (b->last == b->pos) {
+        b = ngx_calloc_buf(r->pool);
+        if (b == NULL) {
+            return NGX_ERROR;
+        }
 
-        b->flush = ctx->flush;
-        b->last_buf = ctx->last;
+    } else {
+        ngx_memzero(&ctx->buffer_out, sizeof(ZSTD_outBuffer));
+    }
 
-        ctx->done = ctx->last;
+    if (mode == ZSTD_e_end) {
+        b->last_buf = 1;
+        ctx->done = 1;
+
+        ngx_http_zstd_filter_free_cctx(ctx);
+
+    } else {
+        b->flush = 1;
         ctx->flush = 0;
     }
 
-    ctx->bytes_out += ngx_buf_size(b);
+    r->connection->buffered &= ~NGX_HTTP_GZIP_BUFFERED;
 
-    cl->next = NULL;
-    cl->buf = b;
+    if (ngx_http_zstd_filter_out(r, ctx, b) != NGX_OK) {
+        return NGX_ERROR;
+    }
 
-    *ctx->last_out = cl;
-    ctx->last_out = &cl->next;
-
-    ngx_memzero(&ctx->buffer_out, sizeof(ZSTD_outBuffer));
-
-    return ctx->last && rc == 0 ? NGX_OK : NGX_AGAIN;
+    return NGX_OK;
 }
 
 
 static ngx_int_t
 ngx_http_zstd_filter_add_data(ngx_http_request_t *r, ngx_http_zstd_ctx_t *ctx)
 {
-    if (ctx->buffer_in.pos < ctx->buffer_in.size
-        || ctx->flush
-        || ctx->last
-        || ctx->redo)
-    {
+    ngx_chain_t  *cl;
+
+    if (ctx->buffer_in.pos < ctx->buffer_in.size || ctx->flush || ctx->last) {
         return NGX_OK;
     }
 
@@ -515,23 +495,25 @@ ngx_http_zstd_filter_add_data(ngx_http_request_t *r, ngx_http_zstd_ctx_t *ctx)
         return NGX_DECLINED;
     }
 
-    ctx->in_buf = ctx->in->buf;
-    ctx->in = ctx->in->next;
+    cl = ctx->in;
+    ctx->in_buf = cl->buf;
+    ctx->in = cl->next;
 
-    if (ctx->in_buf->flush) {
-        ctx->flush = 1;
-
-    } else if (ctx->in_buf->last_buf) {
-        ctx->last = 1;
-    }
+    ngx_free_chain(r->pool, cl);
 
     ctx->buffer_in.src = ctx->in_buf->pos;
     ctx->buffer_in.pos = 0;
-    ctx->buffer_in.size = ngx_buf_size(ctx->in_buf);
+    ctx->buffer_in.size = ctx->in_buf->last - ctx->in_buf->pos;
 
-    ctx->bytes_in += ngx_buf_size(ctx->in_buf);
+    ctx->bytes_in += ctx->buffer_in.size;
 
-    if (ctx->buffer_in.size == 0) {
+    if (ctx->in_buf->last_buf) {
+        ctx->last = 1;
+
+    } else if (ctx->in_buf->flush) {
+        ctx->flush = 1;
+
+    } else if (ctx->buffer_in.size == 0) {
         return NGX_AGAIN;
     }
 
@@ -557,6 +539,9 @@ ngx_http_zstd_filter_get_buf(ngx_http_request_t *r, ngx_http_zstd_ctx_t *ctx)
         ctx->out_buf = cl->buf;
         ngx_free_chain(r->pool, cl);
 
+        ctx->out_buf->flush = 0;
+        ctx->out_buf->last_buf = 0;
+
     } else if (ctx->bufs < zlcf->bufs.num) {
         ctx->out_buf = ngx_create_temp_buf(r->pool, zlcf->bufs.size);
         if (ctx->out_buf == NULL) {
@@ -580,50 +565,87 @@ ngx_http_zstd_filter_get_buf(ngx_http_request_t *r, ngx_http_zstd_ctx_t *ctx)
 }
 
 
-static ZSTD_CStream *
-ngx_http_zstd_filter_create_cstream(ngx_http_request_t *r,
-    ngx_http_zstd_ctx_t *ctx)
+static ngx_int_t
+ngx_http_zstd_filter_start(ngx_http_request_t *r, ngx_http_zstd_ctx_t *ctx)
 {
-    size_t                      rc;
-    ZSTD_CStream               *cstream;
-    ZSTD_customMem              cmem;
-    ngx_http_zstd_loc_conf_t   *zlcf;
+    size_t                     rc;
+    ngx_pool_cleanup_t        *cln;
+    ngx_http_zstd_loc_conf_t  *zlcf;
 
     zlcf = ngx_http_get_module_loc_conf(r, ngx_http_zstd_filter_module);
 
-    cmem.customAlloc = ngx_http_zstd_filter_alloc;
-    cmem.customFree = ngx_http_zstd_filter_free;
-    cmem.opaque = ctx;
-
-    cstream = ZSTD_createCStream_advanced(cmem);
-    if (cstream == NULL) {
-        ngx_log_error(NGX_LOG_ALERT, r->connection->log, 0,
-                      "ZSTD_createCStream_advanced() failed");
-
-        return NULL;
+    cln = ngx_pool_cleanup_add(r->pool, 0);
+    if (cln == NULL) {
+        return NGX_ERROR;
     }
 
-    /* TODO use the advanced initialize functions */
+    ctx->cctx = ZSTD_createCCtx();
+    if (ctx->cctx == NULL) {
+        ngx_log_error(NGX_LOG_ALERT, r->connection->log, 0,
+                      "ZSTD_createCCtx() failed");
+        return NGX_ERROR;
+    }
 
-    rc = ZSTD_initCStream(cstream, zlcf->level);
+    cln->handler = ngx_http_zstd_filter_free_cctx;
+    cln->data = ctx;
+
+    rc = ZSTD_CCtx_setParameter(ctx->cctx, ZSTD_c_compressionLevel,
+                                (int) zlcf->level);
     if (ZSTD_isError(rc)) {
         ngx_log_error(NGX_LOG_ALERT, r->connection->log, 0,
-                      "ZSTD_initCStream() failed: %s",
-                      ZSTD_getErrorName(rc));
-
-        goto failed;
+                      "ZSTD_CCtx_setParameter(ZSTD_c_compressionLevel) "
+                      "failed: %s", ZSTD_getErrorName(rc));
+        return NGX_ERROR;
     }
 
-    return cstream;
+    return NGX_OK;
+}
 
-failed:
-    rc = ZSTD_freeCStream(cstream);
+
+static ngx_int_t
+ngx_http_zstd_filter_out(ngx_http_request_t *r, ngx_http_zstd_ctx_t *ctx,
+    ngx_buf_t *b)
+{
+    ngx_chain_t  *cl;
+
+    cl = ngx_alloc_chain_link(r->pool);
+    if (cl == NULL) {
+        return NGX_ERROR;
+    }
+
+    cl->buf = b;
+    cl->next = NULL;
+
+    *ctx->last_out = cl;
+    ctx->last_out = &cl->next;
+
+    ctx->bytes_out += b->last - b->pos;
+
+    return NGX_OK;
+}
+
+
+static void
+ngx_http_zstd_filter_free_cctx(void *data)
+{
+    ngx_http_zstd_ctx_t *ctx = data;
+
+    size_t  rc;
+
+    if (ctx->cctx == NULL) {
+        return;
+    }
+
+    ngx_log_debug1(NGX_LOG_DEBUG_HTTP, ctx->request->connection->log, 0,
+                   "zstd free: %p", ctx->cctx);
+
+    rc = ZSTD_freeCCtx(ctx->cctx);
+    ctx->cctx = NULL;
+
     if (ZSTD_isError(rc)) {
-        ngx_log_error(NGX_LOG_ALERT, r->connection->log, 0,
-                      "ZSTD_freeCStream() failed: %s", ZSTD_getErrorName(rc));
+        ngx_log_error(NGX_LOG_ALERT, ctx->request->connection->log, 0,
+                      "ZSTD_freeCCtx() failed: %s", ZSTD_getErrorName(rc));
     }
-
-    return NULL;
 }
 
 
@@ -729,22 +751,6 @@ ngx_http_zstd_filter_init(ngx_conf_t *cf)
 }
 
 
-static void *
-ngx_http_zstd_filter_alloc(void *opaque, size_t size)
-{
-    ngx_http_zstd_ctx_t *ctx = opaque;
-
-    void  *p;
-
-    p = ngx_palloc(ctx->request->pool, size);
-
-    ngx_log_debug2(NGX_LOG_DEBUG_HTTP, ctx->request->connection->log, 0,
-                   "zstd alloc: %p, size: %uz", p, size);
-
-    return p;
-}
-
-
 static ngx_int_t
 ngx_http_zstd_add_variables(ngx_conf_t *cf)
 {
@@ -790,20 +796,6 @@ ngx_http_zstd_ratio_variable(ngx_http_request_t *r,
     vv->no_cacheable = 1;
 
     return NGX_OK;
-}
-
-
-static void
-ngx_http_zstd_filter_free(void *opaque, void *address)
-{
-#if (NGX_DEBUG)
-
-    ngx_http_zstd_ctx_t *ctx = opaque;
-
-    ngx_log_debug1(NGX_LOG_DEBUG_HTTP, ctx->request->connection->log, 0,
-                   "zstd free: %p", address);
-
-#endif
 }
 
 
