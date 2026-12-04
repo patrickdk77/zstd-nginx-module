@@ -5,10 +5,28 @@ use lib 'lib';
 my $dirname = dirname(__FILE__);
 $ENV{'TEST_NGINX_PERL_PATH'}="$ENV{'PWD'}/$dirname";
 
+add_block_preprocessor(sub {
+    my $block = shift;
+
+    if (!defined $block->config) {
+        $block->set_value("config", <<'END');
+    location /t {
+        zstd on;
+        zstd_types text/plain;
+        alias ../../t/suite/test;
+    }
+END
+    }
+
+    if (!defined $block->request) {
+        $block->set_value("request", "GET /t");
+    }
+});
+
 no_long_string();
 log_level 'debug';
 repeat_each(3);
-plan tests => repeat_each() * 55;
+plan tests => repeat_each() * 95;
 run_tests();
 
 
@@ -306,3 +324,208 @@ GET /filter
 --- must_die
 --- error_log
 "zstd_comp_level" directive is duplicate
+
+
+
+=== TEST 15: Accept-Encoding, q=0 declines zstd
+--- more_headers
+Accept-Encoding: zstd;q=0
+--- response_headers
+!Content-Encoding
+
+
+
+
+=== TEST 16: Accept-Encoding, zstdx is another coding
+--- more_headers
+Accept-Encoding: zstdx
+--- response_headers
+!Content-Encoding
+
+
+
+
+=== TEST 17: Accept-Encoding, zstd after x-zstd
+--- more_headers
+Accept-Encoding: x-zstd, zstd
+--- response_headers
+Content-Encoding: zstd
+
+
+
+
+=== TEST 18: Accept-Encoding, tab before zstd
+--- more_headers eval
+"Accept-Encoding: gzip,\tzstd"
+--- response_headers
+Content-Encoding: zstd
+
+
+
+
+=== TEST 19: Accept-Encoding, junk after the coding name
+--- more_headers
+Accept-Encoding: zstd x
+--- response_headers
+!Content-Encoding
+
+
+
+
+=== TEST 20: Accept-Encoding, quote after the coding name
+--- more_headers
+Accept-Encoding: zstd"x
+--- response_headers
+!Content-Encoding
+
+
+
+
+=== TEST 21: Accept-Encoding, OWS before the parameter
+--- more_headers
+Accept-Encoding: zstd ;q=0
+--- response_headers
+!Content-Encoding
+
+
+
+
+=== TEST 22: Accept-Encoding, OWS after the semicolon
+--- more_headers
+Accept-Encoding: zstd; q=0
+--- response_headers
+!Content-Encoding
+
+
+
+
+=== TEST 23: Accept-Encoding, empty parameter is skipped
+--- more_headers
+Accept-Encoding: zstd;;q=1
+--- response_headers
+Content-Encoding: zstd
+
+
+
+
+=== TEST 24: Accept-Encoding, q after an unknown parameter
+--- more_headers
+Accept-Encoding: zstd;foo=bar;q=0
+--- response_headers
+!Content-Encoding
+
+
+
+
+=== TEST 25: Accept-Encoding, quoted parameter value with a comma and q
+--- more_headers
+Accept-Encoding: zstd;foo="a,b;q=1";q=0
+--- response_headers
+!Content-Encoding
+
+
+
+
+=== TEST 26: Accept-Encoding, unterminated quoted string at the end
+--- more_headers
+Accept-Encoding: gzip;foo="bar, zstd
+--- response_headers
+!Content-Encoding
+
+
+
+
+=== TEST 27: Accept-Encoding, quoted string in the coding position
+--- more_headers
+Accept-Encoding: "a,zstd ";q=1
+--- response_headers
+!Content-Encoding
+
+
+
+
+=== TEST 28: Accept-Encoding, two q parameters
+--- more_headers
+Accept-Encoding: zstd;q=0.5;q=1
+--- response_headers
+!Content-Encoding
+
+
+
+
+=== TEST 29: Accept-Encoding, q above 1
+--- more_headers
+Accept-Encoding: zstd;q=1.001
+--- response_headers
+!Content-Encoding
+
+
+
+
+=== TEST 30: Accept-Encoding, quoted q value
+--- more_headers
+Accept-Encoding: zstd;q="1"
+--- response_headers
+!Content-Encoding
+
+
+
+
+=== TEST 31: Accept-Encoding, coding and q in upper case
+--- more_headers
+Accept-Encoding: ZSTD;Q=0.001
+--- response_headers
+Content-Encoding: zstd
+
+
+
+
+=== TEST 32: Accept-Encoding, a star does not select zstd
+--- more_headers
+Accept-Encoding: *
+--- response_headers
+!Content-Encoding
+
+
+
+
+=== TEST 33: Accept-Encoding, the first occurrence wins
+--- more_headers
+Accept-Encoding: zstd;q=0, zstd
+--- response_headers
+!Content-Encoding
+
+
+
+
+=== TEST 34: Accept-Encoding, zstd on a second line after 25 headers
+--- more_headers
+X-Filler-1: x
+X-Filler-2: x
+X-Filler-3: x
+X-Filler-4: x
+X-Filler-5: x
+X-Filler-6: x
+X-Filler-7: x
+X-Filler-8: x
+X-Filler-9: x
+X-Filler-10: x
+X-Filler-11: x
+X-Filler-12: x
+X-Filler-13: x
+X-Filler-14: x
+X-Filler-15: x
+X-Filler-16: x
+X-Filler-17: x
+X-Filler-18: x
+X-Filler-19: x
+X-Filler-20: x
+X-Filler-21: x
+X-Filler-22: x
+X-Filler-23: x
+X-Filler-24: x
+X-Filler-25: x
+Accept-Encoding: gzip
+Accept-Encoding: zstd
+--- response_headers
+Content-Encoding: zstd

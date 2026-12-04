@@ -18,7 +18,7 @@ our $zst_etag = sprintf('"%x-%x"', $mtime, $zst_len);
 no_long_string();
 log_level 'debug';
 repeat_each(3);
-plan tests => repeat_each() * 45;
+plan tests => repeat_each() * 51;
 run_tests();
 
 
@@ -224,3 +224,74 @@ GET /test
 --- must_die
 --- error_log
 invalid value "maybe"
+
+
+
+=== TEST 12: zstd_static on, zstd in the middle of Accept-Encoding
+--- config
+    location /test {
+        zstd_static on;
+        root ../../t/suite;
+    }
+--- request
+GET /test
+--- more_headers
+Accept-Encoding: gzip, zstd, br
+--- response_headers
+Content-Encoding: zstd
+
+
+
+=== TEST 13: zstd_static on, zstd;q=0
+--- config
+    location /test {
+        zstd_static on;
+        root ../../t/suite;
+    }
+--- request
+GET /test
+--- more_headers
+Accept-Encoding: zstd;q=0, gzip
+--- response_headers
+!Content-Encoding
+
+
+
+=== TEST 14: zstd_static on, zstd on a second line after 25 headers
+--- config
+    location /test {
+        zstd_static on;
+        root ../../t/suite;
+    }
+--- request
+GET /test
+--- more_headers
+X-Filler-1: x
+X-Filler-2: x
+X-Filler-3: x
+X-Filler-4: x
+X-Filler-5: x
+X-Filler-6: x
+X-Filler-7: x
+X-Filler-8: x
+X-Filler-9: x
+X-Filler-10: x
+X-Filler-11: x
+X-Filler-12: x
+X-Filler-13: x
+X-Filler-14: x
+X-Filler-15: x
+X-Filler-16: x
+X-Filler-17: x
+X-Filler-18: x
+X-Filler-19: x
+X-Filler-20: x
+X-Filler-21: x
+X-Filler-22: x
+X-Filler-23: x
+X-Filler-24: x
+X-Filler-25: x
+Accept-Encoding: gzip
+Accept-Encoding: zstd
+--- response_headers
+Content-Encoding: zstd
