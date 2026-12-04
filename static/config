@@ -10,3 +10,5 @@ ngx_module_srcs=$HTTP_ZSTD_SRCS
 ngx_module_order=
 
 . auto/module
+
+have=NGX_HTTP_GZIP . auto/have

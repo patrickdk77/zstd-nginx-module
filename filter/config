@@ -123,6 +123,8 @@ ngx_module_order="$ngx_module_name \
 
 . auto/module
 
+have=NGX_HTTP_GZIP . auto/have
+
 if [ "$ngx_module_link" != DYNAMIC ]; then
     # ngx_module_order doesn't work with static modules,
     # so we must re-order filters here.
