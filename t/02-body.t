@@ -14,9 +14,24 @@ sub window_size {
     return $out =~ /Window Size: .*?\((\d+) B\)/ ? $1 : "no window: $out";
 }
 
+sub content_size {
+    my ($body) = @_;
+    my ($fh, $file) = tempfile(UNLINK => 1);
+
+    binmode($fh);
+    print $fh $body;
+    close($fh);
+
+    my $out = `zstd -lv $file 2>&1`;
+
+    return $out =~ /Decompressed Size: .*?\((\d+) B\)/ ? $1 : "unknown";
+}
+
+our $lines = CORE::join("", map { "line $_ of the window test\n" } 1 .. 40000);
+
 repeat_each(1);
 no_shuffle();
-plan tests => repeat_each() * 11;
+plan tests => repeat_each() * 14;
 run_tests();
 
 
@@ -109,8 +124,8 @@ Accept-Encoding: zstd
 Content-Encoding: zstd
 --- response_body_filters eval
 \&main::window_size
---- response_body chomp
-8388608
+--- response_body eval
+length $::lines
 
 
 
@@ -136,3 +151,24 @@ Content-Encoding: zstd
 \&main::window_size
 --- response_body chomp
 524288
+
+
+
+=== TEST 5: Content-Length becomes the frame content size
+--- config
+    location /t {
+        zstd on;
+        zstd_types text/plain;
+    }
+--- user_files eval
+[[ "t" => $::lines ]]
+--- request
+GET /t
+--- more_headers
+Accept-Encoding: zstd
+--- response_headers
+Content-Encoding: zstd
+--- response_body_filters eval
+\&main::content_size
+--- response_body eval
+length $::lines

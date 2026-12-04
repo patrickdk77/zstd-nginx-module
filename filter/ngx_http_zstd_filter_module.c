@@ -52,6 +52,7 @@ typedef struct {
 
     ngx_http_request_t          *request;
 
+    off_t                        length;
     off_t                        bytes_in;
     off_t                        bytes_out;
 
@@ -226,6 +227,7 @@ ngx_http_zstd_header_filter(ngx_http_request_t *r)
 
     ctx->request = r;
     ctx->last_out = &ctx->out;
+    ctx->length = r->headers_out.content_length_n;
 
     h = ngx_list_push(&r->headers_out.headers);
     if (h == NULL) {
@@ -629,6 +631,17 @@ ngx_http_zstd_filter_start(ngx_http_request_t *r, ngx_http_zstd_ctx_t *ctx)
             ngx_log_error(NGX_LOG_ALERT, r->connection->log, 0,
                           "ZSTD_CCtx_setParameter(ZSTD_c_chainLog) "
                           "failed: %s", ZSTD_getErrorName(rc));
+            return NGX_ERROR;
+        }
+    }
+
+    if (ctx->length >= 0) {
+        rc = ZSTD_CCtx_setPledgedSrcSize(ctx->cctx,
+                                         (unsigned long long) ctx->length);
+        if (ZSTD_isError(rc)) {
+            ngx_log_error(NGX_LOG_ALERT, r->connection->log, 0,
+                          "ZSTD_CCtx_setPledgedSrcSize() failed: %s",
+                          ZSTD_getErrorName(rc));
             return NGX_ERROR;
         }
     }
