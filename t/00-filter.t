@@ -8,7 +8,7 @@ $ENV{'TEST_NGINX_PERL_PATH'}="$ENV{'PWD'}/$dirname";
 no_long_string();
 log_level 'debug';
 repeat_each(3);
-plan tests => repeat_each() * (blocks() * 3) + 45;
+plan tests => repeat_each() * 53;
 run_tests();
 
 
@@ -277,3 +277,17 @@ GET /filter
 --- more_headers
 Accept-Encoding: gzip, br
 --- error_code: 404
+
+
+
+=== TEST 13: zstd_min_length with two values
+--- config
+    location /filter {
+        zstd on;
+        zstd_min_length 10 20;
+    }
+--- request
+GET /filter
+--- must_die
+--- error_log
+invalid number of arguments in "zstd_min_length" directive
