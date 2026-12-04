@@ -16,6 +16,8 @@
 #define NGX_HTTP_ZSTD_FILTER_FLUSH          1
 #define NGX_HTTP_ZSTD_FILTER_END            2
 
+#define NGX_HTTP_ZSTD_LEVEL_UNSET           NGX_MAX_INT_T_VALUE
+
 
 typedef struct {
     ngx_flag_t                   enable;
@@ -698,7 +700,7 @@ ngx_http_zstd_create_loc_conf(ngx_conf_t *cf)
      */
 
     conf->enable = NGX_CONF_UNSET;
-    conf->level = NGX_CONF_UNSET;
+    conf->level = NGX_HTTP_ZSTD_LEVEL_UNSET;
     conf->min_length = NGX_CONF_UNSET;
 
     return conf;
@@ -712,7 +714,12 @@ ngx_http_zstd_merge_loc_conf(ngx_conf_t *cf, void *parent, void *child)
     ngx_http_zstd_loc_conf_t *conf = child;
 
     ngx_conf_merge_value(conf->enable, prev->enable, 0);
-    ngx_conf_merge_value(conf->level, prev->level, 1);
+
+    if (conf->level == NGX_HTTP_ZSTD_LEVEL_UNSET) {
+        conf->level = (prev->level == NGX_HTTP_ZSTD_LEVEL_UNSET)
+                      ? 1 : prev->level;
+    }
+
     ngx_conf_merge_value(conf->min_length, prev->min_length, 20);
 
     if (ngx_http_merge_types(cf, &conf->types_keys, &conf->types,
@@ -868,7 +875,7 @@ ngx_conf_zstd_set_num_slot_with_negatives(ngx_conf_t *cf, ngx_command_t *cmd, vo
 
     np = (ngx_int_t *) (p + cmd->offset);
 
-    if (*np != NGX_CONF_UNSET) {
+    if (*np != NGX_HTTP_ZSTD_LEVEL_UNSET) {
         return "is duplicate";
     }
 

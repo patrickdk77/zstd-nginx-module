@@ -8,7 +8,7 @@ $ENV{'TEST_NGINX_PERL_PATH'}="$ENV{'PWD'}/$dirname";
 no_long_string();
 log_level 'debug';
 repeat_each(3);
-plan tests => repeat_each() * 53;
+plan tests => repeat_each() * 55;
 run_tests();
 
 
@@ -291,3 +291,18 @@ GET /filter
 --- must_die
 --- error_log
 invalid number of arguments in "zstd_min_length" directive
+
+
+
+=== TEST 14: zstd_comp_level set twice in one block
+--- config
+    location /filter {
+        zstd on;
+        zstd_comp_level -1;
+        zstd_comp_level 5;
+    }
+--- request
+GET /filter
+--- must_die
+--- error_log
+"zstd_comp_level" directive is duplicate

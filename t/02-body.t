@@ -1,8 +1,22 @@
 use Test::Nginx::Socket;
+use File::Temp qw(tempfile);
+
+sub window_size {
+    my ($body) = @_;
+    my ($fh, $file) = tempfile(UNLINK => 1);
+
+    binmode($fh);
+    print $fh $body;
+    close($fh);
+
+    my $out = `zstd -lv $file 2>&1`;
+
+    return $out =~ /Window Size: .*?\((\d+) B\)/ ? $1 : "no window: $out";
+}
 
 repeat_each(1);
 no_shuffle();
-plan tests => repeat_each() * 5;
+plan tests => repeat_each() * 11;
 run_tests();
 
 
@@ -73,3 +87,52 @@ for (1 .. 100) {
 GET /ok
 --- access_log
 /big zstd [-]
+
+
+
+=== TEST 3: zstd_comp_level 19 inherited from http
+--- http_config
+    zstd_comp_level 19;
+--- config
+    location /t {
+        zstd on;
+        zstd_types text/plain;
+    }
+--- user_files eval
+[[ "t" => CORE::join("",
+              map { "line $_ of the window test\n" } 1 .. 40000) ]]
+--- request
+GET /t
+--- more_headers
+Accept-Encoding: zstd
+--- response_headers
+Content-Encoding: zstd
+--- response_body_filters eval
+\&main::window_size
+--- response_body chomp
+8388608
+
+
+
+=== TEST 4: zstd_comp_level -1 overrides an inherited level
+--- http_config
+    zstd_comp_level 19;
+--- config
+    location /t {
+        zstd on;
+        zstd_comp_level -1;
+        zstd_types text/plain;
+    }
+--- user_files eval
+[[ "t" => CORE::join("",
+              map { "line $_ of the window test\n" } 1 .. 40000) ]]
+--- request
+GET /t
+--- more_headers
+Accept-Encoding: zstd
+--- response_headers
+Content-Encoding: zstd
+--- response_body_filters eval
+\&main::window_size
+--- response_body chomp
+524288
