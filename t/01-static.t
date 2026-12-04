@@ -1,5 +1,19 @@
 use Test::Nginx::Socket;
+use File::Basename qw(dirname);
 use lib 'lib';
+
+my $suite = dirname(__FILE__) . '/suite';
+my $mtime = 0x5be17d33;
+
+system('zstd', '-q', '-f', '-19', '-o', "$suite/test.zst.$$", "$suite/test")
+    == 0 or die "zstd failed on $suite/test\n";
+rename("$suite/test.zst.$$", "$suite/test.zst")
+    or die "rename to $suite/test.zst failed: $!\n";
+utime($mtime, $mtime, "$suite/test", "$suite/test.zst")
+    or die "utime on $suite failed: $!\n";
+
+our $zst_len = -s "$suite/test.zst";
+our $zst_etag = sprintf('"%x-%x"', $mtime, $zst_len);
 
 no_long_string();
 log_level 'debug';
@@ -20,8 +34,8 @@ __DATA__
 --- request
 GET /test
 --- response_headers
-Content-Length: 59738
-ETag: "5be17d33-e95a"
+Content-Length: 38672
+ETag: "5be17d33-9710"
 !Content-Encoding
 --- no_error_log
 [error]
@@ -38,8 +52,8 @@ ETag: "5be17d33-e95a"
 GET /test
 Accept-Encoding: gzip,zstd
 --- response_headers
-Content-Length: 59738
-ETag: "5be17d33-e95a"
+Content-Length: 38672
+ETag: "5be17d33-9710"
 !Content-Encoding
 --- no_error_log
 [error]
@@ -56,11 +70,11 @@ ETag: "5be17d33-e95a"
 GET /test
 --- more_headers
 Accept-Encoding: gzip, zstd
---- response_headers
-Content-Length: 20706
-ETag: "5be17d33-50e2"
+--- response_headers eval
+"Content-Length: $::zst_len
+ETag: $::zst_etag
 !Content-Encoding
-Content-Encoding: zstd
+Content-Encoding: zstd"
 --- no_error_log
 [error]
 
@@ -75,8 +89,8 @@ Content-Encoding: zstd
 --- request
 GET /test
 --- response_headers
-Content-Length: 59738
-ETag: "5be17d33-e95a"
+Content-Length: 38672
+ETag: "5be17d33-9710"
 Content-Encoding: zstd
 !Content-Encoding
 --- no_error_log
@@ -95,8 +109,8 @@ GET /test
 --- more_headers
 Accept-Encoding: gzip, br
 --- response_headers
-Content-Length: 59738
-ETag: "5be17d33-e95a"
+Content-Length: 38672
+ETag: "5be17d33-9710"
 !Content-Encoding
 --- no_error_log
 [error]
@@ -113,10 +127,10 @@ ETag: "5be17d33-e95a"
 GET /test
 --- more_headers
 Accept-Encoding: gzip, br
---- response_headers
-Content-Length: 20706
-ETag: "5be17d33-50e2"
-Content-Encoding: zstd
+--- response_headers eval
+"Content-Length: $::zst_len
+ETag: $::zst_etag
+Content-Encoding: zstd"
 --- no_error_log
 [error]
 
@@ -130,10 +144,10 @@ Content-Encoding: zstd
     }
 --- request
 GET /test
---- response_headers
-Content-Length: 20706
-ETag: "5be17d33-50e2"
-Content-Encoding: zstd
+--- response_headers eval
+"Content-Length: $::zst_len
+ETag: $::zst_etag
+Content-Encoding: zstd"
 --- no_error_log
 [error]
 
@@ -149,10 +163,10 @@ Content-Encoding: zstd
 GET /test
 --- more_headers
 Accept-Encoding: gzip, br
---- response_headers
-Content-Length: 20706
-ETag: "5be17d33-50e2"
-Content-Encoding: zstd
+--- response_headers eval
+"Content-Length: $::zst_len
+ETag: $::zst_etag
+Content-Encoding: zstd"
 --- no_error_log
 [error]
 
