@@ -32,6 +32,7 @@ typedef struct {
     ngx_bufs_t                   bufs;
 
     ngx_array_t                 *types_keys;
+    ngx_array_t                 *bypass;
 } ngx_http_zstd_loc_conf_t;
 
 
@@ -153,6 +154,13 @@ static ngx_command_t  ngx_http_zstd_filter_commands[] = {
       offsetof(ngx_http_zstd_loc_conf_t, min_length),
       NULL },
 
+    { ngx_string("zstd_bypass"),
+      NGX_HTTP_MAIN_CONF|NGX_HTTP_SRV_CONF|NGX_HTTP_LOC_CONF|NGX_CONF_1MORE,
+      ngx_http_set_predicate_slot,
+      NGX_HTTP_LOC_CONF_OFFSET,
+      offsetof(ngx_http_zstd_loc_conf_t, bypass),
+      NULL },
+
     { ngx_string("zstd_target_cblock_size"),
       NGX_HTTP_MAIN_CONF|NGX_HTTP_SRV_CONF|NGX_HTTP_LOC_CONF|NGX_CONF_TAKE1,
       ngx_conf_set_size_slot,
@@ -228,6 +236,18 @@ ngx_http_zstd_header_filter(ngx_http_request_t *r)
 
     if (ngx_http_zstd_vary(r) != NGX_OK) {
         return NGX_ERROR;
+    }
+
+    switch (ngx_http_test_predicates(r, zlcf->bypass)) {
+
+    case NGX_ERROR:
+        return NGX_ERROR;
+
+    case NGX_DECLINED:
+        return ngx_http_next_header_filter(r);
+
+    default: /* NGX_OK */
+        break;
     }
 
     if (ngx_http_zstd_ok(r) != NGX_OK) {
@@ -764,6 +784,7 @@ ngx_http_zstd_create_loc_conf(ngx_conf_t *cf)
     conf->level = NGX_HTTP_ZSTD_LEVEL_UNSET;
     conf->min_length = NGX_CONF_UNSET;
     conf->target_cblock_size = NGX_CONF_UNSET_SIZE;
+    conf->bypass = NGX_CONF_UNSET_PTR;
 
     return conf;
 }
@@ -785,6 +806,7 @@ ngx_http_zstd_merge_loc_conf(ngx_conf_t *cf, void *parent, void *child)
     ngx_conf_merge_value(conf->min_length, prev->min_length, 20);
     ngx_conf_merge_size_value(conf->target_cblock_size,
                               prev->target_cblock_size, 0);
+    ngx_conf_merge_ptr_value(conf->bypass, prev->bypass, NULL);
 
     if (ngx_http_merge_types(cf, &conf->types_keys, &conf->types,
                              &prev->types_keys, &prev->types,
