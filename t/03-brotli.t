@@ -27,6 +27,8 @@ sub nginx_accepts {
 plan(skip_all => 'nginx has no ngx_brotli')
     unless nginx_accepts('brotli', 'brotli on; brotli_static on;');
 
+our $no_gzip_static = !nginx_accepts('gzip_static', 'gzip_static on;');
+
 repeat_each(2);
 plan tests => repeat_each() * (blocks() * 2);
 run_tests();
@@ -67,3 +69,73 @@ GET /t
 Accept-Encoding: br
 --- response_headers
 Content-Encoding: br
+
+
+
+=== TEST 3: zstd_static and brotli_static, zstd_static runs first
+--- config
+    location /s.txt {
+        zstd_static on;
+        brotli_static on;
+    }
+--- user_files
+>>> s.txt
+plain
+>>> s.txt.br
+br
+>>> s.txt.zst
+zstd
+--- request
+GET /s.txt
+--- more_headers
+Accept-Encoding: br, zstd
+--- response_headers
+Content-Encoding: zstd
+
+
+
+=== TEST 4: zstd_static and brotli_static, br alone gets br
+--- config
+    location /s.txt {
+        zstd_static on;
+        brotli_static on;
+    }
+--- user_files
+>>> s.txt
+plain
+>>> s.txt.br
+br
+>>> s.txt.zst
+zstd
+--- request
+GET /s.txt
+--- more_headers
+Accept-Encoding: br
+--- response_headers
+Content-Encoding: br
+
+
+
+=== TEST 5: zstd_static runs before brotli_static and gzip_static
+--- skip_eval: 2: $::no_gzip_static
+--- config
+    location /s.txt {
+        zstd_static on;
+        brotli_static on;
+        gzip_static on;
+    }
+--- user_files
+>>> s.txt
+plain
+>>> s.txt.br
+br
+>>> s.txt.gz
+gzip
+>>> s.txt.zst
+zstd
+--- request
+GET /s.txt
+--- more_headers
+Accept-Encoding: gzip, br, zstd
+--- response_headers
+Content-Encoding: zstd
