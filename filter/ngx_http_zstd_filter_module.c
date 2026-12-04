@@ -25,6 +25,7 @@ typedef struct {
     ngx_flag_t                   enable;
     ngx_int_t                    level;
     ssize_t                      min_length;
+    size_t                       target_cblock_size;
 
     ngx_hash_t                   types;
 
@@ -99,6 +100,8 @@ static ngx_int_t ngx_http_zstd_add_variables(ngx_conf_t *cf);
 static ngx_int_t ngx_http_zstd_ratio_variable(ngx_http_request_t *r,
     ngx_http_variable_value_t *vv, uintptr_t data);
 static char *ngx_http_zstd_comp_level(ngx_conf_t *cf, void *post, void *data);
+static char *ngx_http_zstd_target_cblock_size(ngx_conf_t *cf, void *post,
+    void *data);
 static char *ngx_http_zstd_dict_file(ngx_conf_t *cf, ngx_command_t *cmd,
     void *conf);
 static char *ngx_conf_zstd_set_num_slot_with_negatives(ngx_conf_t *cf, ngx_command_t *cmd, void *conf);
@@ -107,6 +110,9 @@ static char *ngx_conf_zstd_set_num_slot_with_negatives(ngx_conf_t *cf, ngx_comma
 static ngx_http_zstd_comp_level_bounds_t  ngx_http_zstd_comp_level_bounds = {
     ngx_http_zstd_comp_level
 };
+
+static ngx_conf_post_handler_pt  ngx_http_zstd_target_cblock_size_p =
+    ngx_http_zstd_target_cblock_size;
 
 
 static ngx_command_t  ngx_http_zstd_filter_commands[] = {
@@ -146,6 +152,13 @@ static ngx_command_t  ngx_http_zstd_filter_commands[] = {
       NGX_HTTP_LOC_CONF_OFFSET,
       offsetof(ngx_http_zstd_loc_conf_t, min_length),
       NULL },
+
+    { ngx_string("zstd_target_cblock_size"),
+      NGX_HTTP_MAIN_CONF|NGX_HTTP_SRV_CONF|NGX_HTTP_LOC_CONF|NGX_CONF_TAKE1,
+      ngx_conf_set_size_slot,
+      NGX_HTTP_LOC_CONF_OFFSET,
+      offsetof(ngx_http_zstd_loc_conf_t, target_cblock_size),
+      &ngx_http_zstd_target_cblock_size_p },
 
     { ngx_string("zstd_dict_file"),
       NGX_HTTP_MAIN_CONF|NGX_CONF_TAKE1,
@@ -635,6 +648,21 @@ ngx_http_zstd_filter_start(ngx_http_request_t *r, ngx_http_zstd_ctx_t *ctx)
         }
     }
 
+#if (ZSTD_VERSION_NUMBER >= 10506)
+
+    if (zlcf->target_cblock_size) {
+        rc = ZSTD_CCtx_setParameter(ctx->cctx, ZSTD_c_targetCBlockSize,
+                                    (int) zlcf->target_cblock_size);
+        if (ZSTD_isError(rc)) {
+            ngx_log_error(NGX_LOG_ALERT, r->connection->log, 0,
+                          "ZSTD_CCtx_setParameter(ZSTD_c_targetCBlockSize) "
+                          "failed: %s", ZSTD_getErrorName(rc));
+            return NGX_ERROR;
+        }
+    }
+
+#endif
+
     if (ctx->length >= 0) {
         rc = ZSTD_CCtx_setPledgedSrcSize(ctx->cctx,
                                          (unsigned long long) ctx->length);
@@ -732,6 +760,7 @@ ngx_http_zstd_create_loc_conf(ngx_conf_t *cf)
     conf->enable = NGX_CONF_UNSET;
     conf->level = NGX_HTTP_ZSTD_LEVEL_UNSET;
     conf->min_length = NGX_CONF_UNSET;
+    conf->target_cblock_size = NGX_CONF_UNSET_SIZE;
 
     return conf;
 }
@@ -751,6 +780,8 @@ ngx_http_zstd_merge_loc_conf(ngx_conf_t *cf, void *parent, void *child)
     }
 
     ngx_conf_merge_value(conf->min_length, prev->min_length, 20);
+    ngx_conf_merge_size_value(conf->target_cblock_size,
+                              prev->target_cblock_size, 0);
 
     if (ngx_http_merge_types(cf, &conf->types_keys, &conf->types,
                              &prev->types_keys, &prev->types,
@@ -862,6 +893,56 @@ ngx_http_zstd_comp_level(ngx_conf_t *cf, void *post, void *data)
 
     return NGX_CONF_OK;
 }
+
+
+static char *
+ngx_http_zstd_target_cblock_size(ngx_conf_t *cf, void *post, void *data)
+{
+    size_t  *sp = data;
+
+#if (ZSTD_VERSION_NUMBER >= 10506)
+
+    ZSTD_bounds  bounds;
+
+    if (*sp == 0) {
+        return NGX_CONF_OK;
+    }
+
+    bounds = ZSTD_cParam_getBounds(ZSTD_c_targetCBlockSize);
+
+    if (ZSTD_isError(bounds.error)) {
+        ngx_conf_log_error(NGX_LOG_EMERG, cf, 0,
+                           "the loaded libzstd %s does not support "
+                           "\"zstd_target_cblock_size\"",
+                           ZSTD_versionString());
+        return NGX_CONF_ERROR;
+    }
+
+    if (*sp < (size_t) bounds.lowerBound || *sp > (size_t) bounds.upperBound) {
+        ngx_conf_log_error(NGX_LOG_EMERG, cf, 0,
+                           "\"zstd_target_cblock_size\" must be 0 or "
+                           "between %d and %d",
+                           bounds.lowerBound, bounds.upperBound);
+        return NGX_CONF_ERROR;
+    }
+
+    return NGX_CONF_OK;
+
+#else
+
+    if (*sp == 0) {
+        return NGX_CONF_OK;
+    }
+
+    ngx_conf_log_error(NGX_LOG_EMERG, cf, 0,
+                       "\"zstd_target_cblock_size\" needs libzstd 1.5.6 or "
+                       "newer, the module was built with libzstd "
+                       ZSTD_VERSION_STRING);
+    return NGX_CONF_ERROR;
+
+#endif
+}
+
 
 static char *
 ngx_conf_zstd_set_num_slot_with_negatives(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)

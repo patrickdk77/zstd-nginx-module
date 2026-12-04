@@ -29,9 +29,46 @@ sub content_size {
 
 our $lines = CORE::join("", map { "line $_ of the window test\n" } 1 .. 40000);
 
+srand(1);
+our $letters = CORE::join("", map {
+    sprintf("%08x %s\n", $_, CORE::join("", map { ("a" .. "z")[rand 26] }
+                                               1 .. 60))
+} 1 .. 20000);
+
+sub largest_block {
+    my ($frame) = @_;
+    my ($fhd) = unpack('x4 C', $frame);
+    my $single = ($fhd >> 5) & 1;
+    my @fcs = ($single, 2, 4, 8);
+    my @did = (0, 1, 2, 4);
+    my $pos = 5 + ($single ? 0 : 1) + $did[$fhd & 3] + $fcs[$fhd >> 6];
+    my $max = 0;
+
+    return "not a zstd frame" if substr($frame, 0, 4) ne "\x28\xb5\x2f\xfd";
+
+    while ($pos + 3 <= length $frame) {
+        my ($b0, $b1, $b2) = unpack("x$pos C3", $frame);
+        my $h = $b0 | ($b1 << 8) | ($b2 << 16);
+        my $size = $h >> 3;
+
+        $max = $size if (($h >> 1) & 3) == 2 && $size > $max;
+        $pos += 3 + ((($h >> 1) & 3) == 1 ? 1 : $size);
+
+        return $pos == length $frame ? $max : "bad frame end" if $h & 1;
+    }
+
+    return "truncated frame";
+}
+
+sub blocks_under_8k {
+    my $max = largest_block($_[0]);
+
+    return $max =~ /^\d+$/ && $max <= 8192 ? "ok" : "largest block: $max";
+}
+
 repeat_each(1);
 no_shuffle();
-plan tests => repeat_each() * 14;
+plan tests => repeat_each() * 22;
 run_tests();
 
 
@@ -172,3 +209,59 @@ Content-Encoding: zstd
 \&main::content_size
 --- response_body eval
 length $::lines
+
+
+
+=== TEST 6: zstd_target_cblock_size keeps compressed blocks small
+--- config
+    location /t {
+        zstd on;
+        zstd_types text/plain;
+        zstd_target_cblock_size 4k;
+    }
+--- user_files eval
+[[ "t" => $::letters ]]
+--- request
+GET /t
+--- more_headers
+Accept-Encoding: zstd
+--- response_headers
+Content-Encoding: zstd
+--- response_body_filters eval
+\&main::blocks_under_8k
+--- response_body chomp
+ok
+
+
+
+=== TEST 7: without zstd_target_cblock_size the blocks are larger
+--- config
+    location /t {
+        zstd on;
+        zstd_types text/plain;
+    }
+--- user_files eval
+[[ "t" => $::letters ]]
+--- request
+GET /t
+--- more_headers
+Accept-Encoding: zstd
+--- response_headers
+Content-Encoding: zstd
+--- response_body_filters eval
+\&main::blocks_under_8k
+--- response_body_like: ^largest block: \d+$
+
+
+
+=== TEST 8: zstd_target_cblock_size below the libzstd minimum
+--- config
+    location /t {
+        zstd on;
+        zstd_target_cblock_size 100;
+    }
+--- request
+GET /t
+--- must_die
+--- error_log
+"zstd_target_cblock_size" must be 0 or between
