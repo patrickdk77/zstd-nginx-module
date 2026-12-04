@@ -30,9 +30,6 @@ This Nginx module is currently considered experimental. Issues and PRs are welco
 
 ```nginx
 
-# specify the dictionary
-zstd_dict_file /path/to/dict;
-
 server {
     listen 127.0.0.1:8080;
     server_name localhost;
@@ -75,13 +72,7 @@ The `ngx_http_zstd_filter_module` module is a filter that compresses responses u
 
 ### zstd_dict_file
 
-**Syntax:** *zstd_dict_file /path/to/dict;*  
-**Default:** *-*  
-**Context:** *http*  
-
-Specifies the external dictionary.
-
-**WARNING:** Be careful! The content-coding registration only specifies a means to signal the use of the zstd format, and does not additionally specify any mechanism for advertising/negotiating/synchronizing the use of a specific dictionary between client and server. Use the `zstd_dict_file` only if you can insure that both ends _(server and client)_ are capable of using the same dictionary (e.g. advertise with a HTTP header). See https://github.com/tokers/zstd-nginx-module/issues/2 for the details.
+Removed. It compressed every response against a dictionary file and sent it as `Content-Encoding: zstd`. RFC 8878 says content in that coding should not use a dictionary (section 6), so browsers could not decode those responses. A configuration that still sets it fails to load.
 
 ### zstd
 
