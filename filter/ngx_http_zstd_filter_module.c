@@ -84,6 +84,7 @@ static ngx_int_t ngx_http_zstd_filter_compress(ngx_http_request_t *r,
     ngx_http_zstd_ctx_t *ctx);
 static ngx_int_t ngx_http_zstd_accept_encoding(ngx_str_t *ae);
 static ngx_int_t ngx_http_zstd_ok(ngx_http_request_t *r);
+static ngx_int_t ngx_http_zstd_preconfiguration(ngx_conf_t *cf);
 static ngx_int_t ngx_http_zstd_filter_init(ngx_conf_t *cf);
 static void *ngx_http_zstd_create_loc_conf(ngx_conf_t *cf);
 static char *ngx_http_zstd_merge_loc_conf(ngx_conf_t *cf, void *parent,
@@ -154,7 +155,7 @@ static ngx_command_t  ngx_http_zstd_filter_commands[] = {
 
 
 static ngx_http_module_t  ngx_http_zstd_filter_module_ctx = {
-    ngx_http_zstd_add_variables,            /* preconfiguration */
+    ngx_http_zstd_preconfiguration,         /* preconfiguration */
     ngx_http_zstd_filter_init,              /* postconfiguration */
 
     NULL,                                   /* create main configuration */
@@ -720,6 +721,26 @@ ngx_http_zstd_merge_loc_conf(ngx_conf_t *cf, void *parent, void *child)
                               (128 * 1024) / ngx_pagesize, ngx_pagesize);
 
     return NGX_CONF_OK;
+}
+
+
+static ngx_int_t
+ngx_http_zstd_preconfiguration(ngx_conf_t *cf)
+{
+#if (NGX_HTTP_ZSTD_SHARED_LIB)
+
+    if (ZSTD_versionNumber() / 100 != ZSTD_VERSION_NUMBER / 100) {
+        ngx_conf_log_error(NGX_LOG_EMERG, cf, 0,
+                           "ngx_http_zstd_filter_module was built with "
+                           "libzstd " ZSTD_VERSION_STRING " and cannot use "
+                           "the loaded libzstd %s, rebuild the module",
+                           ZSTD_versionString());
+        return NGX_ERROR;
+    }
+
+#endif
+
+    return ngx_http_zstd_add_variables(cf);
 }
 
 
