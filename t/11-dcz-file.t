@@ -95,7 +95,7 @@ sub nginx_t {
 
 repeat_each(2);
 no_shuffle();
-plan tests => repeat_each() * (blocks() * 3 + 3) + 33;
+plan tests => repeat_each() * (blocks() * 3 + 3) + 36;
 
 my ($rc, $out, @lines);
 my $len = length $dict;
@@ -106,8 +106,8 @@ my $empty_hex = sha256_hex('');
                       . " server {}");
 is($rc, 0, 'an upper case name passes nginx -t');
 like($out, re(qr/zstd_dcz_dictionary "\Q$dir\E\/site-$HEX\.dict": $len bytes,/,
-              qr/ SHA-256 $hex$/m),
-     'the log line gives the hash in lower case');
+              qr/ SHA-256 $hex, 1 CDicts of \d+ bytes in total$/m),
+     'the log line gives the hash in lower case and the CDicts');
 
 ($rc, $out) = nginx_t("zstd on; zstd_dcz_dictionary $dir/links/current.dict;"
                       . " server {}");
@@ -124,12 +124,22 @@ like($out, qr/zstd_dcz_dictionary "\Q$dir\E\/site-$hex\.dict": /,
      'the log line names the resolved path');
 
 ($rc, $out) = nginx_t("zstd on; zstd_dcz_dictionary $dir/current.dict;\n"
+                      . "zstd_comp_level 3;\n"
                       . "server { server_name a; }\n"
                       . "server { server_name b;"
-                      . " zstd_dcz_dictionary $dir/site-$hex.dict; }");
+                      . " zstd_dcz_dictionary $dir/site-$hex.dict;"
+                      . " location /a { zstd_comp_level 5; } }");
 @lines = $out =~ /(zstd_dcz_dictionary "[^"]*": .*)/g;
 is($rc, 0, 'one file named twice passes nginx -t');
 is(scalar(@lines), 1, 'a file named twice is loaded once');
+like($lines[0] // '', qr/, 2 CDicts of \d+ bytes in total/,
+     'a file named twice has one CDict per level');
+
+($rc, $out) = nginx_t("zstd_dcz_dictionary $dir/site-$hex.dict;\n"
+                      . "server { location / { zstd on; } }");
+is($rc, 0, 'a file on a server that does not serve it passes nginx -t');
+like($out, qr/ SHA-256 $hex, 0 CDicts of 0 bytes in total$/m,
+     'a server that does not serve the file builds no CDict');
 
 write_file("$bad/nohash.dict", $dict);
 ($rc, $out) = nginx_t("zstd_dcz_dictionary $bad/nohash.dict; server {}");

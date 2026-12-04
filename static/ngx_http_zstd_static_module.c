@@ -190,7 +190,7 @@ ngx_http_zstd_static_handler(ngx_http_request_t *r)
     }
 
     if (zscf->enable == NGX_HTTP_ZSTD_STATIC_ON) {
-        if (ngx_http_zstd_vary(r) != NGX_OK) {
+        if (ngx_http_zstd_vary(r, 0) != NGX_OK) {
             return NGX_HTTP_INTERNAL_SERVER_ERROR;
         }
 

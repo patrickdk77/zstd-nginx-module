@@ -12,10 +12,21 @@
 
 
 typedef struct {
+    ngx_table_elt_t             *header;
+    ngx_uint_t                   count;
+} ngx_http_zstd_header_t;
+
+
+typedef struct {
     ngx_int_t                    zstd;
     ngx_int_t                    dcz;
     ngx_int_t                    br;
     ngx_int_t                    gzip;
+
+    ngx_http_zstd_header_t       available_dictionary;
+    ngx_http_zstd_header_t       sec_fetch_site;
+    ngx_http_zstd_header_t       sec_fetch_mode;
+    ngx_http_zstd_header_t       origin;
 } ngx_http_zstd_ae_t;
 
 
@@ -245,12 +256,24 @@ ngx_http_zstd_parse_ae_value(u_char *p, u_char *last, ngx_http_zstd_ae_t *ae)
 }
 
 
+static ngx_inline void
+ngx_http_zstd_add_header(ngx_http_zstd_header_t *zh, ngx_table_elt_t *h)
+{
+    if (zh->count++ == 0) {
+        zh->header = h;
+    }
+}
+
+
 static void
 ngx_http_zstd_parse_ae(ngx_http_request_t *r, ngx_http_zstd_ae_t *ae)
 {
+    u_char           *key;
     ngx_uint_t        i;
     ngx_list_part_t  *part;
     ngx_table_elt_t  *h;
+
+    ngx_memzero(ae, sizeof(ngx_http_zstd_ae_t));
 
     ae->zstd = NGX_HTTP_ZSTD_Q_UNSET;
     ae->dcz = NGX_HTTP_ZSTD_Q_UNSET;
@@ -272,17 +295,47 @@ ngx_http_zstd_parse_ae(ngx_http_request_t *r, ngx_http_zstd_ae_t *ae)
             i = 0;
         }
 
-        if (h[i].hash == 0
-            || h[i].key.len != sizeof("Accept-Encoding") - 1
-            || ngx_strncasecmp(h[i].key.data, (u_char *) "Accept-Encoding",
-                               sizeof("Accept-Encoding") - 1)
-               != 0)
-        {
+        if (h[i].hash == 0) {
             continue;
         }
 
-        ngx_http_zstd_parse_ae_value(h[i].value.data,
-                                     h[i].value.data + h[i].value.len, ae);
+        key = h[i].key.data;
+
+        switch (h[i].key.len) {
+
+        case sizeof("Origin") - 1:
+            if (ngx_strncasecmp(key, (u_char *) "Origin", 6) == 0) {
+                ngx_http_zstd_add_header(&ae->origin, &h[i]);
+            }
+            break;
+
+        case sizeof("Sec-Fetch-Site") - 1:
+            if (ngx_strncasecmp(key, (u_char *) "Sec-Fetch-Site", 14) == 0) {
+                ngx_http_zstd_add_header(&ae->sec_fetch_site, &h[i]);
+
+            } else if (ngx_strncasecmp(key, (u_char *) "Sec-Fetch-Mode", 14)
+                       == 0)
+            {
+                ngx_http_zstd_add_header(&ae->sec_fetch_mode, &h[i]);
+            }
+            break;
+
+        case sizeof("Accept-Encoding") - 1:
+            if (ngx_strncasecmp(key, (u_char *) "Accept-Encoding", 15) == 0) {
+                ngx_http_zstd_parse_ae_value(h[i].value.data,
+                                             h[i].value.data + h[i].value.len,
+                                             ae);
+            }
+            break;
+
+        case sizeof("Available-Dictionary") - 1:
+            if (ngx_strncasecmp(key, (u_char *) "Available-Dictionary", 20)
+                == 0)
+            {
+                ngx_http_zstd_add_header(&ae->available_dictionary, &h[i]);
+            }
+            break;
+        }
     }
 
     if (ae->zstd == NGX_HTTP_ZSTD_Q_UNSET) {
@@ -303,7 +356,14 @@ ngx_http_zstd_parse_ae(ngx_http_request_t *r, ngx_http_zstd_ae_t *ae)
 }
 
 
-static ngx_int_t
+static ngx_inline ngx_uint_t
+ngx_http_zstd_zstd_acceptable(ngx_http_zstd_ae_t *ae)
+{
+    return ae->zstd > 0 && ae->br <= ae->zstd && ae->gzip <= ae->zstd;
+}
+
+
+static ngx_inline ngx_int_t
 ngx_http_zstd_accepted(ngx_http_request_t *r)
 {
     ngx_http_zstd_ae_t  ae;
@@ -314,7 +374,7 @@ ngx_http_zstd_accepted(ngx_http_request_t *r)
 
     ngx_http_zstd_parse_ae(r, &ae);
 
-    if (ae.zstd == 0 || ae.br > ae.zstd || ae.gzip > ae.zstd) {
+    if (!ngx_http_zstd_zstd_acceptable(&ae)) {
         return NGX_DECLINED;
     }
 
@@ -388,22 +448,35 @@ ngx_http_zstd_has_vary(ngx_http_request_t *r, ngx_str_t *name)
 
 
 static ngx_int_t
-ngx_http_zstd_vary(ngx_http_request_t *r)
+ngx_http_zstd_vary(ngx_http_request_t *r, ngx_uint_t dcz)
 {
+    ngx_uint_t                 ae;
     ngx_table_elt_t           *h;
     ngx_http_core_loc_conf_t  *clcf;
 
     static ngx_str_t  accept_encoding = ngx_string("Accept-Encoding");
+    static ngx_str_t  available_dictionary =
+                                        ngx_string("Available-Dictionary");
+
+    ae = 1;
 
     r->gzip_vary = 1;
 
     clcf = ngx_http_get_module_loc_conf(r, ngx_http_core_module);
 
     if (clcf->gzip_vary) {
-        return NGX_OK;
+        ae = 0;
     }
 
-    if (ngx_http_zstd_has_vary(r, &accept_encoding)) {
+    if (ae && ngx_http_zstd_has_vary(r, &accept_encoding)) {
+        ae = 0;
+    }
+
+    if (dcz && ngx_http_zstd_has_vary(r, &available_dictionary)) {
+        dcz = 0;
+    }
+
+    if (!ae && !dcz) {
         return NGX_OK;
     }
 
@@ -417,7 +490,16 @@ ngx_http_zstd_vary(ngx_http_request_t *r)
     h->next = NULL;
 #endif
     ngx_str_set(&h->key, "Vary");
-    ngx_str_set(&h->value, "Accept-Encoding");
+
+    if (ae && dcz) {
+        ngx_str_set(&h->value, "Accept-Encoding, Available-Dictionary");
+
+    } else if (ae) {
+        ngx_str_set(&h->value, "Accept-Encoding");
+
+    } else {
+        ngx_str_set(&h->value, "Available-Dictionary");
+    }
 
     return NGX_OK;
 }
