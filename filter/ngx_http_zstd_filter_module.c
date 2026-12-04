@@ -220,12 +220,15 @@ ngx_http_zstd_header_filter(ngx_http_request_t *r)
        || (r->headers_out.content_length_n != -1
            && r->headers_out.content_length_n < zlcf->min_length)
        || ngx_http_test_content_type(r, &zlcf->types) == NULL
-       || r->header_only)
+       || r->header_only
+       || r != r->main)
     {
         return ngx_http_next_header_filter(r);
     }
 
-    r->gzip_vary = 1;
+    if (ngx_http_zstd_vary(r) != NGX_OK) {
+        return NGX_ERROR;
+    }
 
     if (ngx_http_zstd_ok(r) != NGX_OK) {
         return ngx_http_next_header_filter(r);

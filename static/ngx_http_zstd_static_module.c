@@ -111,6 +111,10 @@ ngx_http_zstd_static_handler(ngx_http_request_t *r)
     }
 
     if (zscf->enable == NGX_HTTP_ZSTD_STATIC_ON) {
+        if (r != r->main) {
+            return NGX_DECLINED;
+        }
+
         rc = ngx_http_zstd_accepted(r);
 
     } else {
@@ -118,10 +122,6 @@ ngx_http_zstd_static_handler(ngx_http_request_t *r)
     }
 
     clcf = ngx_http_get_module_loc_conf(r, ngx_http_core_module);
-
-    if (!clcf->gzip_vary && rc != NGX_OK) {
-        return NGX_DECLINED;
-    }
 
     log = r->connection->log;
 
@@ -190,7 +190,9 @@ ngx_http_zstd_static_handler(ngx_http_request_t *r)
     }
 
     if (zscf->enable == NGX_HTTP_ZSTD_STATIC_ON) {
-        r->gzip_vary = 1;
+        if (ngx_http_zstd_vary(r) != NGX_OK) {
+            return NGX_HTTP_INTERNAL_SERVER_ERROR;
+        }
 
         if (rc != NGX_OK) {
             return NGX_DECLINED;

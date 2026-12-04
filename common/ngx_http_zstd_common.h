@@ -322,4 +322,105 @@ ngx_http_zstd_accepted(ngx_http_request_t *r)
 }
 
 
+static ngx_uint_t
+ngx_http_zstd_has_vary(ngx_http_request_t *r, ngx_str_t *name)
+{
+    u_char           *p, *last, *start, *end;
+    ngx_uint_t        i;
+    ngx_list_part_t  *part;
+    ngx_table_elt_t  *h;
+
+    part = &r->headers_out.headers.part;
+    h = part->elts;
+
+    for (i = 0; /* void */ ; i++) {
+
+        if (i >= part->nelts) {
+            if (part->next == NULL) {
+                break;
+            }
+
+            part = part->next;
+            h = part->elts;
+            i = 0;
+        }
+
+        if (h[i].hash == 0
+            || h[i].key.len != sizeof("Vary") - 1
+            || ngx_strncasecmp(h[i].key.data, (u_char *) "Vary",
+                               sizeof("Vary") - 1)
+               != 0)
+        {
+            continue;
+        }
+
+        p = h[i].value.data;
+        last = p + h[i].value.len;
+
+        while (p < last) {
+
+            if (*p == ' ' || *p == '\t' || *p == ',') {
+                p++;
+                continue;
+            }
+
+            start = p;
+
+            while (p < last && *p != ',') {
+                p++;
+            }
+
+            for (end = p; end[-1] == ' ' || end[-1] == '\t'; end--) {
+                /* void */
+            }
+
+            if ((end - start == 1 && *start == '*')
+                || ((size_t) (end - start) == name->len
+                    && ngx_strncasecmp(start, name->data, name->len) == 0))
+            {
+                return 1;
+            }
+        }
+    }
+
+    return 0;
+}
+
+
+static ngx_int_t
+ngx_http_zstd_vary(ngx_http_request_t *r)
+{
+    ngx_table_elt_t           *h;
+    ngx_http_core_loc_conf_t  *clcf;
+
+    static ngx_str_t  accept_encoding = ngx_string("Accept-Encoding");
+
+    r->gzip_vary = 1;
+
+    clcf = ngx_http_get_module_loc_conf(r, ngx_http_core_module);
+
+    if (clcf->gzip_vary) {
+        return NGX_OK;
+    }
+
+    if (ngx_http_zstd_has_vary(r, &accept_encoding)) {
+        return NGX_OK;
+    }
+
+    h = ngx_list_push(&r->headers_out.headers);
+    if (h == NULL) {
+        return NGX_ERROR;
+    }
+
+    h->hash = 1;
+#if (nginx_version >= 1023000)
+    h->next = NULL;
+#endif
+    ngx_str_set(&h->key, "Vary");
+    ngx_str_set(&h->value, "Accept-Encoding");
+
+    return NGX_OK;
+}
+
+
 #endif /* _NGX_HTTP_ZSTD_COMMON_H_INCLUDED_ */
